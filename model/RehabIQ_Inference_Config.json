@@ -1,0 +1,73 @@
+{
+  "model_name": "RehabIQ Experiment 3 Reconstruction",
+  "checkpoint": "/content/gdrive/MyDrive/RehabIQ_Dataset/MobiPhysio_temporal_fullrecord_144_v1/RehabIQ_LSTM_AE_MultiTask_V1/best_multitask_lstm_autoencoder.pt",
+  "onnx_file": "RehabIQ_Experiment3_Reconstruction.onnx",
+  "input_name": "pose_sequence",
+  "exercise_input_name": "exercise_id",
+  "output_name": "reconstruction",
+  "sequence_length": 144,
+  "joint_count": 17,
+  "features_per_joint": 4,
+  "input_features": 68,
+  "joint_order": [
+    "nose",
+    "left_eye",
+    "right_eye",
+    "left_ear",
+    "right_ear",
+    "left_shoulder",
+    "right_shoulder",
+    "left_elbow",
+    "right_elbow",
+    "left_wrist",
+    "right_wrist",
+    "left_hip",
+    "right_hip",
+    "left_knee",
+    "right_knee",
+    "left_ankle",
+    "right_ankle"
+  ],
+  "exercise_mapping": {
+    "Hip_Flexion": 0,
+    "Lumbar_Flexion": 1,
+    "Shoulder_Abduction": 2,
+    "Shoulder_Circumduction": 3,
+    "Shoulder_External_Rotation": 4
+  },
+  "input_preprocessing": {
+    "required_input": "Pose sequences produced by the existing RehabIQ body-normalization and temporal preprocessing pipeline.",
+    "feature_wise_normalization": {
+      "applied_during_experiment3_training": false,
+      "method": "none",
+      "feature_mean": null,
+      "feature_std": null,
+      "instruction": "Do not apply additional feature-wise z-score normalization before ONNX inference."
+    },
+    "pose_normalization": "Preserve the existing normalized_v3 body-pose preprocessing used to create the temporal dataset.",
+    "temporal_processing": "Uniform interpolation over the full recording to 144 frames using valid normalized pose frames.",
+    "feature_layout": "144 x 17 x 4, flattened to 144 x 68",
+    "joint_order": [
+      "nose",
+      "left_eye",
+      "right_eye",
+      "left_ear",
+      "right_ear",
+      "left_shoulder",
+      "right_shoulder",
+      "left_elbow",
+      "right_elbow",
+      "left_wrist",
+      "right_wrist",
+      "left_hip",
+      "right_hip",
+      "left_knee",
+      "right_knee",
+      "left_ankle",
+      "right_ankle"
+    ],
+    "features_per_joint": 4
+  },
+  "runtime": "ONNX Runtime CPU",
+  "output_interpretation": "Reconstructed pose sequence in the same feature space as the input. Reconstruction error is not a validated clinical correctness score."
+}

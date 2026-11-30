@@ -1,0 +1,339 @@
+"""Pydantic schemas for RehabIQ FastAPI backend."""
+
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field
+
+
+class LoginRequestSchema(BaseModel):
+    email: str
+    password: str
+
+
+class TherapistOutSchema(BaseModel):
+    therapist_id: str
+    full_name: str
+    organization: str
+    login_email: str
+
+
+class PatientOutSchema(BaseModel):
+    patient_id: str
+    therapist_id: str
+    therapist: Optional[TherapistOutSchema] = None
+    full_name: str
+    full_name_ur: Optional[str] = None
+    email: str
+    preferred_language: Literal["en", "ur"]
+
+
+class LoginResponseSchema(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    role: Literal["patient", "therapist"]
+    patient: Optional[PatientOutSchema] = None
+    therapist: Optional[TherapistOutSchema] = None
+
+
+class LanguageUpdateSchema(BaseModel):
+    preferred_language: Literal["en", "ur"]
+
+
+class ExerciseAssignmentOutSchema(BaseModel):
+    assignment_id: str
+    patient_id: str
+    exercise_id: int
+    target_range: float
+    prescribed_sets: int
+    prescribed_reps: int
+    status: Literal["locked", "unlocked"]
+
+
+class CreateAssignmentInSchema(BaseModel):
+    exercise_id: int = Field(..., ge=1, le=12)
+    target_range: float = Field(..., gt=0, le=180)
+    prescribed_sets: int = Field(default=3, ge=1, le=10)
+    prescribed_reps: int = Field(default=12, ge=1, le=50)
+
+
+class UpdateAssignmentInSchema(BaseModel):
+    target_range: Optional[float] = Field(None, gt=0, le=180)
+    prescribed_sets: Optional[int] = Field(None, ge=1, le=10)
+    prescribed_reps: Optional[int] = Field(None, ge=1, le=50)
+    status: Optional[Literal["locked", "unlocked"]] = None
+
+
+class TherapistAssignmentOutSchema(BaseModel):
+    assignment_id: str
+    patient_id: str
+    exercise_id: int
+    exercise_name: str
+    target_range: float
+    prescribed_sets: int
+    prescribed_reps: int
+    status: Literal["locked", "unlocked"]
+    completed_sessions_count: int = 0
+
+
+class TherapistDashboardOverviewOutSchema(BaseModel):
+    active_patients_count: int
+    active_patients_change: str
+    adherence_rate_pct: int
+    adherence_change: str
+    needs_attention_count: int
+    needs_attention_alerts: int
+    recent_sessions_count: int
+
+
+class TherapistPatientSummaryOutSchema(BaseModel):
+    patient_id: str
+    therapist_id: str
+    full_name: str
+    full_name_ur: Optional[str] = None
+    email: str
+    condition: str
+    care_plan_duration: str
+    week_current: int
+    week_total: int
+    preferred_language: Literal["en", "ur"]
+    avg_score: float
+    adherence_rate: int
+    sessions_completed: int
+    sessions_target: int
+    status: Literal["on_track", "attention_required", "critical", "missed_days"]
+    status_label: str
+    status_reason: Optional[str] = None
+    last_activity: str
+    score_trend: List[float] = Field(default_factory=list)
+    notes: Optional[str] = None
+
+
+class TherapistPatientDetailOutSchema(TherapistPatientSummaryOutSchema):
+    assignments_count: int
+    unlocked_assignments_count: int
+    total_reps_completed: int
+
+
+class TherapistRepetitionMetricOutSchema(BaseModel):
+    metric_id: str
+    session_id: str
+    rep_no: int
+    set_no: int
+    form_score: Optional[float] = None
+    peak_angle_deg: float
+    target_angle_deg: float
+    violation_flags: List[str] = Field(default_factory=list)
+    temporal_classification: str = "unavailable"
+    temporal_model_used: str = "LSTM"
+    timestamp_ms: int = 0
+    pose_snapshot: Optional[List[Dict[str, Any]]] = None
+
+
+class TherapistSessionOutSchema(BaseModel):
+    session_id: str
+    patient_id: str
+    patient_name: str
+    assignment_id: str
+    exercise_id: int
+    exercise_name: str
+    started_at: str
+    completed_at: Optional[str] = None
+    duration_minutes: int = 0
+    rep_count: int
+    sets_completed: int
+    mean_form_score: Optional[float] = None
+    post_session_pain: int = 0
+    detected_violations: List[str] = Field(default_factory=list)
+    sharing_mode: Literal["video", "report-only"] = "report-only"
+    video_consented: bool = False
+    video_uri: Optional[str] = None
+    pose_evidence_uri: Optional[str] = None
+    range_of_motion_avg: float = 0.0
+    range_of_motion_target: float = 0.0
+    scores_by_set: List[float] = Field(default_factory=list)
+
+
+class TherapistSessionDetailOutSchema(TherapistSessionOutSchema):
+    repetition_metrics: List[TherapistRepetitionMetricOutSchema] = Field(default_factory=list)
+    ai_notes: List[str] = Field(default_factory=list)
+    report_summary: Optional[Dict[str, Any]] = None
+
+
+# ==============================================================================
+# STAGE 5 SCHEMAS: AI RECOMMENDATIONS & THERAPIST RAG
+# ==============================================================================
+
+
+class RecommendationSupportingDataSchema(BaseModel):
+    form_score_trend: List[float] = Field(default_factory=list)
+    avg_form_score: float = 0.0
+    reps_completed: int = 0
+    adherence_pct: int = 0
+    latest_pain_score: int = 0
+    recent_flags: List[Dict[str, Any]] = Field(default_factory=list)
+    last_therapist_note: Optional[str] = None
+
+
+class RecommendationDecisionHistoryOutSchema(BaseModel):
+    history_id: str
+    recommendation_id: str
+    patient_id: str
+    therapist_id: str
+    previous_status: str
+    new_status: str
+    decision: str
+    previous_prescription: Optional[str] = None
+    new_prescription: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    created_at: str
+
+
+class TherapistRecommendationOutSchema(BaseModel):
+    recommendation_id: str
+    patient_id: str
+    patient_name: str
+    therapist_id: str
+    created_at: str
+    exercise_id: int
+    exercise_name: str
+    synopsis: str
+    prescribed_sets: int
+    prescribed_reps: int
+    progression_note: str
+    rest_seconds: int
+    ai_rationale: str
+    warning_to_monitor: str
+    status: Literal["draft", "approved", "rejected", "modified"]
+    decision: Optional[str] = None
+    approved_by: Optional[str] = None
+    reviewed_at: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    supporting_data: RecommendationSupportingDataSchema
+    decision_history: List[RecommendationDecisionHistoryOutSchema] = Field(default_factory=list)
+
+
+class ApproveRecommendationInSchema(BaseModel):
+    prescribed_sets: Optional[int] = Field(None, ge=1, le=10)
+    prescribed_reps: Optional[int] = Field(None, ge=1, le=50)
+    target_range: Optional[float] = Field(None, gt=0, le=180)
+    progression_note: Optional[str] = None
+    rest_seconds: Optional[int] = Field(None, ge=10, le=300)
+
+
+class RejectRecommendationInSchema(BaseModel):
+    reason: str = Field(..., min_length=3)
+
+
+class TherapistRAGCitationSchema(BaseModel):
+    source_id: str
+    label_en: str
+    label_ur: Optional[str] = None
+    section: Optional[str] = None
+
+
+class TherapistRAGQueryInSchema(BaseModel):
+    question: str = Field(..., min_length=3)
+    patient_id: Optional[str] = None
+    language: Literal["en", "ur"] = "en"
+
+
+class TherapistRAGQueryOutSchema(BaseModel):
+    answer_en: str
+    answer_ur: str
+    citations: List[TherapistRAGCitationSchema] = Field(default_factory=list)
+    patient_context_applied: bool = False
+    clinical_evidence_level: str = "Verified Clinical Guidelines"
+
+
+class RepetitionMetricInSchema(BaseModel):
+    rep_no: int
+    set_no: int = 1
+    form_score: Optional[float] = None
+    peak_angle_deg: float
+    target_angle_deg: float
+    violation_flags: List[str] = Field(default_factory=list)
+    temporal_classification: Literal["correct", "incorrect", "unavailable"] = (
+        "unavailable"
+    )
+    temporal_model_used: str = "LSTM"
+    timestamp_ms: int
+
+
+class CreateSessionInSchema(BaseModel):
+    assignment_id: str
+    exercise_id: int
+    started_at: str
+    completed_at: str
+    rep_count: int
+    sets_completed: int
+    mean_form_score: Optional[float] = None
+    post_session_pain: int = 0
+    repetition_metrics: List[RepetitionMetricInSchema]
+    detected_violations: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class SharePreferenceInSchema(BaseModel):
+    mode: Literal["video", "report-only"]
+    consent_given: bool
+    video_uri: Optional[str] = None
+    pose_evidence_uri: Optional[str] = None
+    summary_metrics: Dict[str, Any]
+
+
+class RAGAskInSchema(BaseModel):
+    question: str
+    language: Literal["en", "ur"] = "en"
+
+
+class CoachSpeechInSchema(BaseModel):
+    text: str = Field(..., max_length=1500)
+    language: Literal["en", "ur"] = "en"
+    voice_name: Optional[str] = None
+    rate: Optional[str] = None
+    pitch: Optional[str] = None
+
+
+class CoachSpeechOutSchema(BaseModel):
+    spoken: bool
+    mode: str
+    language: str
+    voice_name: str
+    text: str
+    audio_base64: Optional[str] = None
+    audio_format: str = "audio/mpeg"
+    cached: bool = False
+    message: Optional[str] = None
+
+
+class CoachTranscribeInSchema(BaseModel):
+    audio_base64: str
+    language: Literal["en", "ur"] = "en"
+    audio_format: str = "audio/wav"
+
+
+class CoachTranscribeOutSchema(BaseModel):
+    transcribed: bool
+    text: str
+    language: str
+    mode: str
+    confidence: Optional[float] = None
+    message: Optional[str] = None
+
+
+class CoachMessageInSchema(BaseModel):
+    message: str
+    language: Literal["en", "ur"] = "en"
+    exercise_id: Optional[int] = None
+    phase: Optional[str] = None
+    rep_count: Optional[int] = None
+    form_score: Optional[float] = None
+
+
+class CoachMessageOutSchema(BaseModel):
+    reply_en: str
+    reply_ur: str
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    suggested_actions: List[Dict[str, Any]] = Field(default_factory=list)
+    refused_autonomous_prescription: bool = False
+    speech_prompt_en: Optional[str] = None
+    speech_prompt_ur: Optional[str] = None
+

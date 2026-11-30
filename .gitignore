@@ -1,0 +1,76 @@
+# macOS / System
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.Spotlight-V100
+.Trashes
+
+# Environment Variables & Secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+*.pem
+*.p12
+*.key
+*.keystore
+*.mobileprovision
+*.cer
+
+# Dependencies
+node_modules/
+.venv/
+*/__pycache__/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Databases, Backups & Local Cache
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.backup*
+rehabiq_local.db*
+backend/audio_cache/
+backend/storage/
+storage/
+*.log
+
+# Recordings, Videos, Screenshots & Private Test Data
+test_recordings/
+model/Real_Data_Inference_Test/
+
+# React Native & Native Build Artifacts
+build/
+dist/
+.gradle/
+android/build/
+android/app/build/
+android/.gradle/
+android/app/.cxx/
+android/app/debug/
+android/app/release/
+ios/build/
+ios/Pods/
+DerivedData/
+*.xcresult
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Machine-specific Configuration
+local.properties
+android/local.properties
+*.local
+.xcode.env.local
+
+# TypeScript & Test Coverage
+*.tsbuildinfo
+coverage/
+.jest/

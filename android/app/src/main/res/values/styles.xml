@@ -1,0 +1,7 @@
+<resources>
+    <!-- Base application theme for RehabIQ Patient App -->
+    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:editTextBackground">@android:color/transparent</item>
+        <item name="android:statusBarColor">#0D9488</item>
+    </style>
+</resources>

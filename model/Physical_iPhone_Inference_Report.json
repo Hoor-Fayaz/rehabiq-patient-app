@@ -1,0 +1,116 @@
+{
+  "timestamp": "2026-11-30T16:12:21.159Z",
+  "modelName": "RehabIQ_Experiment3_Reconstruction",
+  "modelPath": "/private/var/containers/Bundle/Application/AEB9FE73-FBC3-4327-A7A1-BACB099905AE/RehabIQ.app/RehabIQ_Experiment3_Reconstruction.onnx",
+  "initializationTimeMs": 91,
+  "sessionReuseLatencyMs": 4,
+  "allPassed": true,
+  "exerciseResults": [
+    {
+      "exerciseKey": "Hip_Flexion",
+      "onnxExerciseId": 0,
+      "inputShape": [
+        1,
+        144,
+        68
+      ],
+      "outputShape": [
+        1,
+        144,
+        68
+      ],
+      "latencyMs": 7,
+      "maxDiffToReference": 5.960464477539062e-07,
+      "meanDiffToReference": 5.2602653120784393e-08,
+      "rmseToReference": 7.748694682286816e-08,
+      "mseToReference": 6.004226927929998e-15,
+      "reconstructionMseAgainstInput": 0.014291146463271143,
+      "passedParity": true
+    },
+    {
+      "exerciseKey": "Lumbar_Flexion",
+      "onnxExerciseId": 1,
+      "inputShape": [
+        1,
+        144,
+        68
+      ],
+      "outputShape": [
+        1,
+        144,
+        68
+      ],
+      "latencyMs": 5,
+      "maxDiffToReference": 4.76837158203125e-07,
+      "meanDiffToReference": 6.02781701851271e-08,
+      "rmseToReference": 8.51229722544227e-08,
+      "mseToReference": 7.245920405427216e-15,
+      "reconstructionMseAgainstInput": 0.023123353284944945,
+      "passedParity": true
+    },
+    {
+      "exerciseKey": "Shoulder_Abduction",
+      "onnxExerciseId": 2,
+      "inputShape": [
+        1,
+        144,
+        68
+      ],
+      "outputShape": [
+        1,
+        144,
+        68
+      ],
+      "latencyMs": 4,
+      "maxDiffToReference": 3.5762786865234375e-07,
+      "meanDiffToReference": 4.435391067352231e-08,
+      "rmseToReference": 6.760560723173639e-08,
+      "mseToReference": 4.5705181291718076e-15,
+      "reconstructionMseAgainstInput": 0.00842148985082743,
+      "passedParity": true
+    },
+    {
+      "exerciseKey": "Shoulder_Circumduction",
+      "onnxExerciseId": 3,
+      "inputShape": [
+        1,
+        144,
+        68
+      ],
+      "outputShape": [
+        1,
+        144,
+        68
+      ],
+      "latencyMs": 3,
+      "maxDiffToReference": 3.5762786865234375e-07,
+      "meanDiffToReference": 5.148588279315447e-08,
+      "rmseToReference": 7.609642783938248e-08,
+      "mseToReference": 5.7906663299143444e-15,
+      "reconstructionMseAgainstInput": 0.01602515584666042,
+      "passedParity": true
+    },
+    {
+      "exerciseKey": "Shoulder_External_Rotation",
+      "onnxExerciseId": 4,
+      "inputShape": [
+        1,
+        144,
+        68
+      ],
+      "outputShape": [
+        1,
+        144,
+        68
+      ],
+      "latencyMs": 6,
+      "maxDiffToReference": 3.5762786865234375e-07,
+      "meanDiffToReference": 5.627241074274982e-08,
+      "rmseToReference": 8.168115315941852e-08,
+      "mseToReference": 6.6718107814523865e-15,
+      "reconstructionMseAgainstInput": 0.003430675173111882,
+      "passedParity": true
+    }
+  ],
+  "summary": "Successfully executed and verified on-device ONNX inference for all 5 exercises on physical iPhone. Max numerical difference < 1e-4."
+}

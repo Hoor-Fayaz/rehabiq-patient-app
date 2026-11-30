@@ -1,0 +1,220 @@
+{
+  "onnx_path": "/content/gdrive/MyDrive/RehabIQ_Dataset/MobiPhysio_temporal_fullrecord_144_v1/RehabIQ_LSTM_AE_MultiTask_V1/ONNX_Export_Final/RehabIQ_Experiment3_Reconstruction.onnx",
+  "config_path": "/content/gdrive/MyDrive/RehabIQ_Dataset/MobiPhysio_temporal_fullrecord_144_v1/RehabIQ_LSTM_AE_MultiTask_V1/ONNX_Export_Final/RehabIQ_Inference_Config.json",
+  "onnx_checker_passed": true,
+  "cpu_parity_passed": true,
+  "parity_test_count": 15,
+  "used_real_test_sequences": true,
+  "test_cases": [
+    {
+      "exercise": "Hip_Flexion",
+      "exercise_id": 0,
+      "batch_size": 1,
+      "output_shape": [
+        1,
+        144,
+        68
+      ],
+      "max_absolute_difference": 4.76837158203125e-07,
+      "mean_absolute_difference": 6.074178315884637e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Hip_Flexion",
+      "exercise_id": 0,
+      "batch_size": 2,
+      "output_shape": [
+        2,
+        144,
+        68
+      ],
+      "max_absolute_difference": 5.960464477539062e-07,
+      "mean_absolute_difference": 6.782490657997187e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Hip_Flexion",
+      "exercise_id": 0,
+      "batch_size": 5,
+      "output_shape": [
+        5,
+        144,
+        68
+      ],
+      "max_absolute_difference": 5.960464477539062e-07,
+      "mean_absolute_difference": 6.731751511779294e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Lumbar_Flexion",
+      "exercise_id": 1,
+      "batch_size": 1,
+      "output_shape": [
+        1,
+        144,
+        68
+      ],
+      "max_absolute_difference": 7.152557373046875e-07,
+      "mean_absolute_difference": 7.693435577493801e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Lumbar_Flexion",
+      "exercise_id": 1,
+      "batch_size": 2,
+      "output_shape": [
+        2,
+        144,
+        68
+      ],
+      "max_absolute_difference": 7.152557373046875e-07,
+      "mean_absolute_difference": 7.293112957995618e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Lumbar_Flexion",
+      "exercise_id": 1,
+      "batch_size": 5,
+      "output_shape": [
+        5,
+        144,
+        68
+      ],
+      "max_absolute_difference": 7.152557373046875e-07,
+      "mean_absolute_difference": 7.333817109156371e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_Abduction",
+      "exercise_id": 2,
+      "batch_size": 1,
+      "output_shape": [
+        1,
+        144,
+        68
+      ],
+      "max_absolute_difference": 4.76837158203125e-07,
+      "mean_absolute_difference": 5.4276164007660554e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_Abduction",
+      "exercise_id": 2,
+      "batch_size": 2,
+      "output_shape": [
+        2,
+        144,
+        68
+      ],
+      "max_absolute_difference": 8.344650268554688e-07,
+      "mean_absolute_difference": 8.267910800441314e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_Abduction",
+      "exercise_id": 2,
+      "batch_size": 5,
+      "output_shape": [
+        5,
+        144,
+        68
+      ],
+      "max_absolute_difference": 7.152557373046875e-07,
+      "mean_absolute_difference": 8.048843369579117e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_Circumduction",
+      "exercise_id": 3,
+      "batch_size": 1,
+      "output_shape": [
+        1,
+        144,
+        68
+      ],
+      "max_absolute_difference": 3.5762786865234375e-07,
+      "mean_absolute_difference": 6.388842166415998e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_Circumduction",
+      "exercise_id": 3,
+      "batch_size": 2,
+      "output_shape": [
+        2,
+        144,
+        68
+      ],
+      "max_absolute_difference": 4.76837158203125e-07,
+      "mean_absolute_difference": 6.735663049539653e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_Circumduction",
+      "exercise_id": 3,
+      "batch_size": 5,
+      "output_shape": [
+        5,
+        144,
+        68
+      ],
+      "max_absolute_difference": 5.960464477539062e-07,
+      "mean_absolute_difference": 6.69627269189732e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_External_Rotation",
+      "exercise_id": 4,
+      "batch_size": 1,
+      "output_shape": [
+        1,
+        144,
+        68
+      ],
+      "max_absolute_difference": 5.960464477539062e-07,
+      "mean_absolute_difference": 6.930333285026791e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_External_Rotation",
+      "exercise_id": 4,
+      "batch_size": 2,
+      "output_shape": [
+        2,
+        144,
+        68
+      ],
+      "max_absolute_difference": 7.152557373046875e-07,
+      "mean_absolute_difference": 8.253476835307083e-08,
+      "finite_output": true,
+      "passed": true
+    },
+    {
+      "exercise": "Shoulder_External_Rotation",
+      "exercise_id": 4,
+      "batch_size": 5,
+      "output_shape": [
+        5,
+        144,
+        68
+      ],
+      "max_absolute_difference": 7.152557373046875e-07,
+      "mean_absolute_difference": 7.794083245471484e-08,
+      "finite_output": true,
+      "passed": true
+    }
+  ]
+}

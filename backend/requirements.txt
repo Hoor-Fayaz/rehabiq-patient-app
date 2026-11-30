@@ -1,0 +1,11 @@
+fastapi>=0.115.0
+uvicorn>=0.32.0
+pydantic>=2.9.0
+sqlalchemy>=2.0.35
+alembic>=1.14.0
+pyjwt>=2.9.0
+psycopg2-binary>=2.9.10
+bcrypt>=4.0.0
+faiss-cpu>=1.8.0
+langchain>=0.3.0
+langgraph>=0.2.0

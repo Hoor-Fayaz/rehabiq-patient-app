@@ -1,0 +1,1 @@
+"""RehabIQ FastAPI Backend Package."""
