@@ -1,0 +1,170 @@
+import { Joint17Name, NormalizedPoseFrame } from '../../types';
+import {
+  buildUnreliableAnalysisResult,
+  calculateHorizontalTiltDeg,
+  calculateJointAngleDeg,
+  calculateTrunkLeanDeg,
+  computeJointDistance,
+  computeMovementSmoothness,
+  evaluateLandmarkReliability,
+} from './analysisMath';
+import {
+  AnalysisMovementPhase,
+  MovementAnalysisContext,
+  MovementAnalysisResult,
+} from './types';
+
+function computeWristBearingDeg(
+  frame: NormalizedPoseFrame,
+  side: 'left' | 'right',
+): number {
+  const sh = frame.joints[`${side}_shoulder`];
+  const wr = frame.joints[`${side}_wrist`];
+  const rad = Math.atan2(wr.y - sh.y, wr.x - sh.x);
+  return ((rad * 180) / Math.PI + 360) % 360;
+}
+
+/**
+ * Exercise-specific movement analyzer for Shoulder Circumduction (App ID 3, ONNX ID 3).
+ * Measures wrist circular trajectory radius (torso-normalized), circularity ratio,
+ * angular sweep velocity, smoothness, shoulder hiking tilt, and trunk sway.
+ */
+export function analyzeShoulderCircumductionFrame(
+  frame: NormalizedPoseFrame | null | undefined,
+  context: MovementAnalysisContext,
+): MovementAnalysisResult {
+  const { protocol, recentFrames = [], previousResult } = context;
+  const timestampMs = frame?.timestampMs ?? Date.now();
+  const requiredJoints: Joint17Name[] = [
+    'left_shoulder',
+    'right_shoulder',
+    'left_elbow',
+    'right_elbow',
+    'left_wrist',
+    'right_wrist',
+    'left_hip',
+    'right_hip',
+  ];
+
+  const reliability = evaluateLandmarkReliability(frame, requiredJoints, protocol);
+  if (!reliability.isReliable || !frame) {
+    return buildUnreliableAnalysisResult(protocol, timestampMs, reliability);
+  }
+
+  const joints = frame.joints;
+  const leftElev = calculateJointAngleDeg(
+    joints.left_hip,
+    joints.left_shoulder,
+    joints.left_wrist,
+  );
+  const rightElev = calculateJointAngleDeg(
+    joints.right_hip,
+    joints.right_shoulder,
+    joints.right_wrist,
+  );
+  const activeSide: 'left' | 'right' = rightElev > leftElev + 8 ? 'right' : 'left';
+
+  const torsoLen = Math.max(
+    0.05,
+    (computeJointDistance(joints.left_shoulder, joints.left_hip) +
+      computeJointDistance(joints.right_shoulder, joints.right_hip)) /
+      2,
+  );
+
+  const windowFrames = [...recentFrames.slice(-23), frame].filter(
+    f =>
+      !f.joints[`${activeSide}_shoulder`]?.isMissing &&
+      !f.joints[`${activeSide}_wrist`]?.isMissing,
+  );
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const bearings: number[] = [];
+
+  for (const f of windowFrames) {
+    const sh = f.joints[`${activeSide}_shoulder`];
+    const wr = f.joints[`${activeSide}_wrist`];
+    const rx = (wr.x - sh.x) / torsoLen;
+    const ry = (wr.y - sh.y) / torsoLen;
+    minX = Math.min(minX, rx);
+    maxX = Math.max(maxX, rx);
+    minY = Math.min(minY, ry);
+    maxY = Math.max(maxY, ry);
+    bearings.push(computeWristBearingDeg(f, activeSide));
+  }
+
+  const spanX = Number.isFinite(maxX - minX) ? maxX - minX : 0;
+  const spanY = Number.isFinite(maxY - minY) ? maxY - minY : 0;
+  const radiusNorm = Number(((spanX + spanY) / 4).toFixed(3));
+  const maxSpan = Math.max(spanX, spanY);
+  const minSpan = Math.min(spanX, spanY);
+  const circularityRatio =
+    maxSpan > 0.05 ? Number((minSpan / maxSpan).toFixed(3)) : 0;
+
+  const currentBearing = computeWristBearingDeg(frame, activeSide);
+  let angularVelocity: number | null = null;
+  if (
+    previousResult &&
+    previousResult.isReliable &&
+    previousResult.primaryAngleDeg !== null
+  ) {
+    const dtSec = (timestampMs - previousResult.timestampMs) / 1000;
+    if (dtSec > 0.005 && dtSec <= 2.0) {
+      let diff = Math.abs(currentBearing - previousResult.primaryAngleDeg);
+      if (diff > 180) diff = 360 - diff;
+      angularVelocity = Number((diff / dtSec).toFixed(1));
+    }
+  }
+
+  const smoothness = computeMovementSmoothness(bearings);
+  const shoulderTiltDeg = calculateHorizontalTiltDeg(
+    joints.left_shoulder,
+    joints.right_shoulder,
+  );
+  const trunkLean = calculateTrunkLeanDeg(joints);
+  const isActivelyCircling =
+    radiusNorm > 0.12 || (angularVelocity !== null && angularVelocity > 12);
+
+  const movementPhase: AnalysisMovementPhase = isActivelyCircling
+    ? 'CIRCLING'
+    : 'READY';
+
+  return {
+    exerciseId: protocol.exercise_id,
+    onnxExerciseId: protocol.onnx_exercise_id,
+    protocolVersion: protocol.protocol_version,
+    timestampMs,
+    trackingStatus: 'sufficient',
+    isReliable: true,
+    averageConfidence: reliability.averageConfidence,
+    missingJoints: [],
+    lowConfidenceJoints: [],
+    movementPhase,
+    activeSide,
+    primaryAngleDeg: Math.round(currentBearing),
+    rangeOfMotionDeg: Math.max(leftElev, rightElev),
+    angularVelocityDegPerSec: angularVelocity,
+    movementSmoothness: smoothness,
+    trunkInclinationDeg: trunkLean.angleDeg,
+    leftRightAsymmetryDeg: Math.abs(leftElev - rightElev),
+    measurements: {
+      circumduction_radius_norm: radiusNorm,
+      circumduction_circularity_ratio: circularityRatio,
+      shoulder_hiking_tilt_deg: shoulderTiltDeg,
+      trunk_inclination_deg: trunkLean.angleDeg,
+      ...(angularVelocity !== null
+        ? { angular_velocity_deg_per_sec: angularVelocity }
+        : {}),
+      ...(smoothness !== null ? { movement_smoothness: smoothness } : {}),
+    },
+    compensationIndicators: {
+      trunkSwayDeg: trunkLean.angleDeg,
+      shoulderTiltDeg,
+      radiusNorm,
+      circularityRatio,
+    },
+    notes: [],
+  };
+}

@@ -95,13 +95,15 @@ export function evaluateShoulderAbductionFrame(
   }
 
   // 3. Elbow Extension Validation (Straight Arm Check)
+  // Above ~130° overhead elevation, 2D frontal projection foreshortens a straight arm;
+  // keep strict elbow extension check during active abduction up to 130° so valid ~180° overhead reps pass.
   let activeElbowAngle = 180;
   if (activeSide === 'left' || activeSide === 'bilateral') {
     if (!lShoulder.isMissing && !lElbow.isMissing && !lWrist.isMissing) {
       const leftElbowAngle = calculateJointAngleDeg(lShoulder, lElbow, lWrist);
       activeElbowAngle = leftElbowAngle;
-      // When arm is actively elevated, elbow must remain extended (>= 150°)
-      if (leftExcursion >= 20 && leftElbowAngle < 150) {
+      // When arm is actively elevated below full overhead foreshortening, elbow must remain extended (>= 145°)
+      if (leftExcursion >= 20 && leftRaw <= 130 && leftElbowAngle < 145) {
         violations.push({
           code: 'BENT_ELBOW_LEFT',
           title_en: 'Left elbow bent',
@@ -130,7 +132,7 @@ export function evaluateShoulderAbductionFrame(
       if (activeSide === 'right') {
         activeElbowAngle = rightElbowAngle;
       }
-      if (rightExcursion >= 20 && rightElbowAngle < 150) {
+      if (rightExcursion >= 20 && rightRaw <= 130 && rightElbowAngle < 145) {
         violations.push({
           code: 'BENT_ELBOW_RIGHT',
           title_en: 'Right elbow bent',
@@ -154,10 +156,29 @@ export function evaluateShoulderAbductionFrame(
   }
 
   // 4. Shoulder Hiking / Shrug Check (Upper Trapezius Compensation)
+  // Scale ear-to-shoulder threshold relative to torso height so full-body camera distances
+  // do not falsely trigger hiking, and allow natural scapular upward rotation above 115° overhead.
   const shoulderTilt =
     !lShoulder.isMissing && !rShoulder.isMissing
       ? calculateHorizontalTiltDeg(lShoulder, rShoulder)
       : 0;
+
+  const torsoHeightSamples: number[] = [];
+  if (!lShoulder.isMissing && !lHip.isMissing) {
+    torsoHeightSamples.push(Math.abs(lHip.y - lShoulder.y));
+  }
+  if (!rShoulder.isMissing && !rHip.isMissing) {
+    torsoHeightSamples.push(Math.abs(rHip.y - rShoulder.y));
+  }
+  const torsoHeight =
+    torsoHeightSamples.length > 0
+      ? Math.max(
+          0.08,
+          torsoHeightSamples.reduce((a, b) => a + b, 0) / torsoHeightSamples.length,
+        )
+      : 0.30;
+  const minEarShoulderGap = torsoHeight * 0.22;
+  const minAsymmetricElevation = torsoHeight * 0.125;
 
   let activeEarDist = 0.12;
 
@@ -166,10 +187,13 @@ export function evaluateShoulderAbductionFrame(
       // In normalized coordinates, smaller Y means higher in the image
       const verticalGap = lShoulder.y - lEar.y;
       activeEarDist = verticalGap;
-      const isElevatedAboveRight = !rShoulder.isMissing && rShoulder.y - lShoulder.y > 0.038 && shoulderTilt > 9;
-      const isNarrowedToEar = verticalGap < 0.082;
+      const isElevatedAboveRight =
+        !rShoulder.isMissing &&
+        rShoulder.y - lShoulder.y > minAsymmetricElevation &&
+        shoulderTilt > 9;
+      const isNarrowedToEar = verticalGap < minEarShoulderGap;
 
-      if (leftExcursion >= 20 && (isElevatedAboveRight || isNarrowedToEar)) {
+      if (leftExcursion >= 20 && leftRaw <= 115 && (isElevatedAboveRight || isNarrowedToEar)) {
         violations.push({
           code: 'SHOULDER_HIKING_LEFT',
           title_en: 'Left shoulder hiked toward ear',
@@ -197,10 +221,13 @@ export function evaluateShoulderAbductionFrame(
       if (activeSide === 'right') {
         activeEarDist = verticalGap;
       }
-      const isElevatedAboveLeft = !lShoulder.isMissing && lShoulder.y - rShoulder.y > 0.038 && shoulderTilt > 9;
-      const isNarrowedToEar = verticalGap < 0.082;
+      const isElevatedAboveLeft =
+        !lShoulder.isMissing &&
+        lShoulder.y - rShoulder.y > minAsymmetricElevation &&
+        shoulderTilt > 9;
+      const isNarrowedToEar = verticalGap < minEarShoulderGap;
 
-      if (rightExcursion >= 20 && (isElevatedAboveLeft || isNarrowedToEar)) {
+      if (rightExcursion >= 20 && rightRaw <= 115 && (isElevatedAboveLeft || isNarrowedToEar)) {
         violations.push({
           code: 'SHOULDER_HIKING_RIGHT',
           title_en: 'Right shoulder hiked toward ear',

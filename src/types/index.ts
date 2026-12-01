@@ -184,6 +184,74 @@ export interface SessionReport {
   generated_at: string;
 }
 
+export type LiveSessionState =
+  | 'ready'
+  | 'calibrating'
+  | 'tracking'
+  | 'exercise_active'
+  | 'insufficient_tracking'
+  | 'guidance_required'
+  | 'paused'
+  | 'completed';
+
+export interface SessionAssessmentReport {
+  session_id: string;
+  exercise_id: number;
+  exercise_name: string;
+  is_mobiphysio_model_supported: boolean;
+  onnx_exercise_id: 0 | 1 | 2 | 3 | 4 | null;
+  protocol_version: string | null;
+  protocol_approval_status: 'pending' | 'approved' | 'rejected' | 'superseded' | 'not_applicable';
+  approving_therapist_id: string | null;
+  duration_seconds: number;
+  pause_count: number;
+  completed_reps: number;
+  incomplete_reps: number;
+  /** Clearly separated supplementary research-model predictions (NOT a clinically validated outcome). */
+  model_assessment: {
+    model_name: string;
+    is_clinically_validated: false;
+    predictions: Array<{ score: number; latency_ms: number | null; timestamp_ms: number }>;
+    mean_predicted_score: number | null;
+    latest_predicted_score: number | null;
+  };
+  /** Clearly separated deterministic therapist-approved rule observations. */
+  rule_observations: {
+    approved_rule_violations: Array<{
+      rule_id: string;
+      rule_name: string;
+      severity: string;
+      measured_value: number;
+      approved_threshold: number | null;
+      units: string;
+      movement_phase: string;
+      requires_therapist_review: boolean;
+      timestamp_ms: number;
+    }>;
+    guidance_delivered: Array<{
+      rule_id: string;
+      severity: string;
+      text_en: string;
+      text_ur: string;
+      language: SupportedLanguage;
+      timestamp_ms: number;
+    }>;
+  };
+  /** Clearly separated pose tracking quality telemetry. */
+  tracking_quality: {
+    total_frames: number;
+    reliable_frames: number;
+    insufficient_tracking_frames: number;
+    average_confidence: number;
+  };
+  /** Clearly separated patient-reported symptoms and safety pauses. */
+  patient_reported: {
+    post_session_pain: number;
+    discomfort_reported: boolean;
+    discomfort_reports: Array<{ timestamp_ms: number; note?: string }>;
+  };
+}
+
 export interface ExerciseSessionRecord {
   session_id: string;
   assignment_id: string;
@@ -198,6 +266,7 @@ export interface ExerciseSessionRecord {
   post_session_pain: number;
   repetition_metrics: RepetitionMetric[];
   detected_violations: MovementRuleViolation[];
+  assessment_report?: SessionAssessmentReport;
   share_preference?: SharePreference;
   report?: SessionReport;
 }

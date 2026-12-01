@@ -5,6 +5,7 @@ import {
   ExerciseWithAssignment,
   MovementRuleViolation,
   RepetitionMetric,
+  SessionAssessmentReport,
   TherapistRecommendation,
 } from '../../types';
 import { apiClient } from '../api/apiClient';
@@ -30,6 +31,7 @@ export interface CreateSessionPayload {
     timestamp_ms: number;
   }>;
   detected_violations: MovementRuleViolation[];
+  assessment_report?: SessionAssessmentReport;
 }
 
 /**
@@ -109,6 +111,7 @@ export class SessionService {
     postSessionPain: number;
     repetitionMetrics: RepetitionMetric[];
     detectedViolations: MovementRuleViolation[];
+    assessmentReport?: SessionAssessmentReport;
   }): ExerciseSessionRecord {
     const validScores = params.repetitionMetrics
       .map(m => m.form_score)
@@ -134,6 +137,9 @@ export class SessionService {
       post_session_pain: params.postSessionPain,
       repetition_metrics: params.repetitionMetrics,
       detected_violations: params.detectedViolations,
+      ...(params.assessmentReport
+        ? { assessment_report: params.assessmentReport }
+        : {}),
     };
   }
 }

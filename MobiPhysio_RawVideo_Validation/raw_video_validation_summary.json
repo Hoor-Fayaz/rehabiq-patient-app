@@ -1,0 +1,75 @@
+{
+  "validation_scope": "15 representative non-test scored MobiPhysio raw videos (3 per exercise)",
+  "raw_video_root": "D:\\Hoor\\FYP\\RehabIQ_Backup\\Raw",
+  "local_npz_directory_status": "NOT_PRESENT_LOCALLY \u2014 /content/rehabiq_drive/MyDrive/RehabIQ_Dataset/MobiPhysio_temporal_fullrecord_144_v1/ resides on Google Drive. Structural/distributional comparison performed against the 5 real MobiPhysio reference NPZ tensors embedded in src/assets/models/Five_Exercise_Real_Test_Fixtures.json.",
+  "test_split_protection": {
+    "reserved_test_participants_excluded": [
+      "P06",
+      "P10",
+      "P11",
+      "P21"
+    ],
+    "test_data_accessed": false,
+    "selected_participants": [
+      "P02",
+      "P04",
+      "P05",
+      "P07",
+      "P08",
+      "P16",
+      "P20",
+      "P23",
+      "P24"
+    ]
+  },
+  "counts": {
+    "videos_selected": 15,
+    "videos_decoded_successfully": 15,
+    "videos_pose_extracted": 15,
+    "videos_onnx_inferred": 15,
+    "visual_debug_bundles_generated": 15
+  },
+  "pose_extraction_and_parity": {
+    "pose_detector": "MediaPipe PoseLandmarker Full (pose_landmarker_full.task, 8.96 MB, CPU)",
+    "orientation_handling": "MP4 CAP_PROP_ORIENTATION_META (90 deg CW -> 1080x1920 portrait) applied",
+    "mean_pose_detection_rate": 0.9986,
+    "exact_per_recording_npz_parity_status": "BLOCKED_BY_MISSING_LOCAL_NPZ_FILES",
+    "structural_preprocessing_mismatch_identified": "Current PoseSequenceBuffer.ts divides Z by 3D torso length (~0.2), inflating Z std by 4.90x relative to MobiPhysio reference NPZ fixtures. Matched normalized_v3 (XY divided by median 2D torso length; Z mid-hip centered without torso division) brings Z std ratio to 1.31x.",
+    "mean_z_std_ratio_app_buffer_vs_ref": 4.9,
+    "mean_z_std_ratio_matched_v3_vs_ref": 1.31
+  },
+  "onnx_inference": {
+    "model_file": "model/onnx/rehabiq_mobiphysio_quality_v1.onnx",
+    "reusable_session_verified": true,
+    "cold_init_ms": 442,
+    "mean_inference_latency_ms": 9.69,
+    "unsupported_exercises_blocked": "7/7",
+    "overlap_inference_guarded": true,
+    "all_predictions_finite": true,
+    "mae_vs_physio_gt_matched_v3": 18.7231,
+    "mae_vs_physio_gt_app_buffer": 20.1136,
+    "spearman_rho_matched_v3": 0.1697,
+    "spearman_rho_app_buffer": 0.0037
+  },
+  "exercise_analyzers": {
+    "mean_frame_reliability_rate": 0.9955,
+    "synthetic_degraded_false_reliable_total": 0,
+    "synthetic_degraded_false_corrections_total": 0
+  },
+  "repetition_counter": {
+    "total_accepted_reps": 0,
+    "total_rejected_reps": 29,
+    "duplicate_reps_detected": 0,
+    "buffer_reset_on_exercise_switch": true,
+    "buffer_reset_on_stale_gap": true,
+    "buffer_reset_on_tracking_loss": true
+  },
+  "guidance_safety_and_clinical_governance": {
+    "total_protocol_rules": 15,
+    "pending_protocol_rules": 15,
+    "patient_facing_corrections_emitted": 0,
+    "all_15_videos_safety_passed": true,
+    "clinical_guidance_validated": false,
+    "clinical_approval_status": "PENDING_PHYSIOTHERAPIST_APPROVAL"
+  }
+}

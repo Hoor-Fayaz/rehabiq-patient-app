@@ -1,0 +1,251 @@
+import { ExerciseProtocol } from './types';
+
+/**
+ * Shoulder Abduction Protocol (App Exercise ID: 1, MobiPhysio ONNX ID: 2).
+ */
+export const shoulderAbductionProtocol: ExerciseProtocol = {
+  protocol_id: 'proto-mobiphysio-shoulder-abduction',
+  exercise_id: 1,
+  onnx_exercise_id: 2,
+  exercise_key: 'Shoulder_Abduction',
+  exercise_name_en: 'Shoulder Abduction',
+  exercise_name_ur: 'کندھے کو سائیڈ سے اوپر اٹھانا (شولڈر ایبڈکشن)',
+  therapist_approved_purpose_en: null,
+  therapist_approved_purpose_ur: null,
+  starting_position_en:
+    'Stand upright facing the camera with your arms resting comfortably at your sides.',
+  starting_position_ur:
+    'کیمرے کے سامنے سیدھے کھڑے ہوں اور دونوں بازو اپنے پہلو میں آرام سے رکھیں۔',
+  preparation_instructions_en: [
+    'Frontal; keep both shoulders, elbows and wrists visible.',
+    'Keep your chest open, shoulders relaxed, and abdominal muscles gently engaged.',
+  ],
+  preparation_instructions_ur: [
+    'سامنے کا منظر؛ دونوں کندھے، کہنیاں اور کلائیاں کیمرے میں واضح رکھیں۔',
+    'سینہ تان کر رکھیں، کندھوں کو ڈھیلا اور پیٹ کے پٹھے متوازن رکھیں۔',
+  ],
+  movement_instructions_en: [
+    'Stand upright facing the camera and raise your arm sideways to shoulder height.',
+    'Lower your arm slowly with control.',
+  ],
+  movement_instructions_ur: [
+    'کیمرے کے سامنے سیدھے کھڑے ہوں اور بازو کو سائیڈ سے کندھے کی اونچائی تک اٹھائیں۔',
+    'قابو کے ساتھ بازو کو آہستہ سے واپس نیچے لائیں۔',
+  ],
+  movement_phases: [
+    {
+      phase_id: 'READY',
+      label_en: 'Arms at Side',
+      label_ur: 'بازو پہلو میں',
+      cue_en: 'Stand upright with arms relaxed at your sides.',
+      cue_ur: 'سیدھے کھڑے ہوں اور بازو پہلو میں آرام سے رکھیں۔',
+    },
+    {
+      phase_id: 'RAISING',
+      label_en: 'Raising Arm',
+      label_ur: 'بازو اوپر اٹھانا',
+      cue_en: 'Slowly raise your arm sideways.',
+      cue_ur: 'آہستہ آہستہ اپنا بازو سائیڈ سے اوپر اٹھائیں۔',
+    },
+    {
+      phase_id: 'HOLD',
+      label_en: 'Shoulder Height Hold',
+      label_ur: 'کندھے کی سطح پر توقف',
+      cue_en: 'Good height. Hold steady for a moment.',
+      cue_ur: 'بہت اچھا! ایک لمحے کے لیے اس اونچائی پر ٹھہریں۔',
+    },
+    {
+      phase_id: 'LOWERING',
+      label_en: 'Lowering Arm',
+      label_ur: 'بازو نیچے لانا',
+      cue_en: 'Lower your arm slowly with control.',
+      cue_ur: 'قابو کے ساتھ بازو کو آہستہ سے واپس نیچے لائیں۔',
+    },
+  ],
+  relevant_joints: [
+    'nose',
+    'left_ear',
+    'right_ear',
+    'left_shoulder',
+    'right_shoulder',
+    'left_elbow',
+    'right_elbow',
+    'left_wrist',
+    'right_wrist',
+    'left_hip',
+    'right_hip',
+  ],
+  required_tracking_joints: [
+    'left_shoulder',
+    'right_shoulder',
+    'left_elbow',
+    'right_elbow',
+    'left_wrist',
+    'right_wrist',
+    'left_hip',
+    'right_hip',
+  ],
+  approved_movement_parameters: {
+    target_range_deg: null,
+    min_valid_rep_range_deg: null,
+    rest_angle_deg: null,
+    max_safe_speed_deg_per_sec: null,
+    min_landmark_confidence: null,
+    requires_therapist_approval: true,
+    approval_status: 'pending',
+  },
+  common_compensatory_movements: [
+    {
+      code: 'SA_TRUNK_LEAN',
+      description_en: 'Leaning the trunk sideways away from the lifting arm.',
+      description_ur: 'بازو اٹھاتے وقت جسم کو سائیڈ میں جھکانا۔',
+    },
+    {
+      code: 'SA_SHOULDER_HIKING',
+      description_en: 'Shrugging or elevating the shoulder toward the ear.',
+      description_ur: 'کندھے کو کان کی طرف اوپر کھینچنا۔',
+    },
+    {
+      code: 'SA_BENT_ELBOW',
+      description_en: 'Bending the elbow instead of keeping the lifting arm extended.',
+      description_ur: 'بازو اٹھاتے وقت کہنی کو موڑ لینا۔',
+    },
+  ],
+  error_detection_rules: [
+    {
+      rule_id: 'SA_TRUNK_LEAN',
+      exercise_id: 1,
+      onnx_exercise_id: 2,
+      name: 'Trunk Lateral Compensation',
+      condition_description:
+        'Trunk lateral inclination exceeds physiotherapist-approved maximum angle.',
+      required_measurement: 'trunk_inclination_deg',
+      operator: 'gt',
+      approved_threshold: null,
+      units: 'deg',
+      severity: null,
+      correction_en:
+        'Keep your trunk vertical. Avoid leaning your body sideways as your arm lifts.',
+      correction_ur:
+        'اپنے دھڑ کو سیدھا رکھیں۔ بازو اٹھاتے وقت جسم کو ایک طرف مت جھکائیں۔',
+      cooldown_ms: 4500,
+      requires_session_pause: false,
+      requires_therapist_review: true,
+      affected_joints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+      affected_bones: [
+        ['left_shoulder', 'right_shoulder'],
+        ['left_shoulder', 'left_hip'],
+        ['right_shoulder', 'right_hip'],
+        ['left_hip', 'right_hip'],
+      ],
+      requires_therapist_approval: true,
+      approval_status: 'pending',
+      approving_therapist_id: null,
+      approved_at: null,
+      missing_clinical_inputs: [
+        'Maximum permitted trunk lateral lean angle (deg)',
+        'Therapist-assigned severity level',
+        'Approving physiotherapist sign-off',
+      ],
+    },
+    {
+      rule_id: 'SA_SHOULDER_HIKING',
+      exercise_id: 1,
+      onnx_exercise_id: 2,
+      name: 'Shoulder Hiking / Shrug',
+      condition_description:
+        'Shoulder line tilt exceeds physiotherapist-approved shoulder hiking threshold.',
+      required_measurement: 'shoulder_hiking_tilt_deg',
+      operator: 'gt',
+      approved_threshold: null,
+      units: 'deg',
+      severity: null,
+      correction_en:
+        'Relax your neck muscles and avoid shrugging your shoulder upward.',
+      correction_ur:
+        'گردن کے پٹھے ڈھیلے رکھیں اور کندھے کو کان کی طرف نہ اٹھائیں۔',
+      cooldown_ms: 4500,
+      requires_session_pause: false,
+      requires_therapist_review: true,
+      affected_joints: ['left_shoulder', 'right_shoulder', 'nose'],
+      affected_bones: [['left_shoulder', 'right_shoulder']],
+      requires_therapist_approval: true,
+      approval_status: 'pending',
+      approving_therapist_id: null,
+      approved_at: null,
+      missing_clinical_inputs: [
+        'Maximum permitted shoulder tilt angle (deg)',
+        'Therapist-assigned severity level',
+        'Approving physiotherapist sign-off',
+      ],
+    },
+    {
+      rule_id: 'SA_ELBOW_BENT',
+      exercise_id: 1,
+      onnx_exercise_id: 2,
+      name: 'Elbow Flexion During Abduction',
+      condition_description:
+        'Active elbow extension angle falls below physiotherapist-approved minimum.',
+      required_measurement: 'elbow_extension_angle_deg',
+      operator: 'lt',
+      approved_threshold: null,
+      units: 'deg',
+      severity: null,
+      correction_en: 'Keep your elbow straight while lifting your arm.',
+      correction_ur: 'بازو اٹھاتے وقت اپنی کہنی کو سیدھا رکھیں۔',
+      cooldown_ms: 4500,
+      requires_session_pause: false,
+      requires_therapist_review: false,
+      affected_joints: ['left_shoulder', 'left_elbow', 'left_wrist'],
+      affected_bones: [
+        ['left_shoulder', 'left_elbow'],
+        ['left_elbow', 'left_wrist'],
+      ],
+      requires_therapist_approval: true,
+      approval_status: 'pending',
+      approving_therapist_id: null,
+      approved_at: null,
+      missing_clinical_inputs: [
+        'Minimum required elbow extension angle (deg)',
+        'Therapist-assigned severity level',
+        'Approving physiotherapist sign-off',
+      ],
+    },
+  ],
+  breathing_instructions_en: null,
+  breathing_instructions_ur: null,
+  safety_precautions_en: [
+    'Lift your arm only to shoulder height, within a comfortable pain-free range.',
+  ],
+  safety_precautions_ur: [
+    'بازو کو صرف کندھے کی اونچائی تک بغیر درد کی حد میں اٹھائیں۔',
+  ],
+  stop_conditions: [
+    {
+      code: 'STOP_SHOULDER_IMPINGEMENT_PAIN',
+      description_en:
+        'Pause and stop if sharp shoulder pain or pinching occurs; follow your physiotherapist guidance.',
+      description_ur:
+        'کندھے میں تیز درد یا چبھن محسوس ہو تو فوراً رک جائیں اور اپنے فزیو تھراپسٹ کی ہدایت پر عمل کریں۔',
+      requires_therapist_approval: true,
+      approval_status: 'pending',
+    },
+  ],
+  easier_variation_en: null,
+  easier_variation_ur: null,
+  protocol_version: '1.0.0-draft',
+  requires_therapist_approval: true,
+  approval_status: 'pending',
+  approving_therapist_id: null,
+  approving_therapist_name: null,
+  approved_at: null,
+  source_attribution:
+    'Draft structured from existing RehabIQ project definitions (src/constants/exercises.ts & src/constants/exerciseCoaching.ts); pending formal physiotherapist approval.',
+  pending_approval_items: [
+    'Therapist-approved clinical purpose statement (EN/UR)',
+    'Approved target ROM, minimum valid rep range, rest angle, and max safe speed',
+    'Approved thresholds and severities for SA_TRUNK_LEAN, SA_SHOULDER_HIKING, SA_ELBOW_BENT',
+    'Approved breathing instructions and easier variation (if applicable)',
+    'Formal physiotherapist sign-off and approval timestamp',
+  ],
+};

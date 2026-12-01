@@ -18,9 +18,64 @@ buildscript {
     }
 }
 
+// On Windows, deeply nested node_modules/<pkg>/android/.cxx/.../prefab/... paths exceed
+// the 260-character Win32 MAX_PATH limit inside Ninja (causing `build.ninja still dirty
+// after 100 tries` in react-native-vision-camera). Relocate CMake staging directories to
+// a short temp path on Windows without mutating node_modules or affecting macOS/Linux.
+if (System.getProperty("os.name").toLowerCase().contains("windows")) {
+    subprojects { subproj ->
+        def configureShortCxxStaging = {
+            def androidExt = subproj.extensions.findByName("android")
+            if (androidExt != null) {
+                def shortHash = Integer.toHexString(subproj.path.hashCode())
+                androidExt.externalNativeBuild.cmake.buildStagingDirectory = new File(
+                    System.getProperty("java.io.tmpdir"),
+                    "rq-cxx/${shortHash}"
+                )
+            }
+        }
+        subproj.plugins.withId("com.android.library") { configureShortCxxStaging() }
+        subproj.plugins.withId("com.android.application") { configureShortCxxStaging() }
+    }
+}
+
 apply plugin: "com.facebook.react.rootproject"
 
+// Gradle 9 removed the legacy implicit org.gradle.util.VersionNumber class still referenced
+// by onnxruntime-react-native's Android build.gradle. Provide a lightweight semantic-version
+// shim on all projects so onnxruntime-react-native builds cleanly on Gradle 9.3.1 without
+// mutating node_modules or downgrading Gradle.
+class RehabIQGradleVersionNumber implements Comparable<RehabIQGradleVersionNumber> {
+    final int major
+    final int minor
+    final int patch
+
+    RehabIQGradleVersionNumber(int major, int minor, int patch) {
+        this.major = major
+        this.minor = minor
+        this.patch = patch
+    }
+
+    static RehabIQGradleVersionNumber parse(String version) {
+        if (!version) return new RehabIQGradleVersionNumber(0, 0, 0)
+        def clean = version.split('-')[0]
+        def parts = clean.split('\\.')
+        int maj = parts.length > 0 && parts[0].isInteger() ? parts[0].toInteger() : 0
+        int min = parts.length > 1 && parts[1].isInteger() ? parts[1].toInteger() : 0
+        int pat = parts.length > 2 && parts[2].isInteger() ? parts[2].toInteger() : 0
+        return new RehabIQGradleVersionNumber(maj, min, pat)
+    }
+
+    @Override
+    int compareTo(RehabIQGradleVersionNumber other) {
+        if (this.major != other.major) return this.major <=> other.major
+        if (this.minor != other.minor) return this.minor <=> other.minor
+        return this.patch <=> other.patch
+    }
+}
+
 allprojects {
+    ext.VersionNumber = RehabIQGradleVersionNumber
     configurations.all {
         resolutionStrategy {
             force "androidx.core:core:1.15.0"

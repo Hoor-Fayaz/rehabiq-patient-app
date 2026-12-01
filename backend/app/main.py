@@ -44,7 +44,9 @@ from .models import (
     Base,
     ExerciseAssignmentModel,
     ExerciseModel,
+    ExerciseProtocolModel,
     PatientModel,
+    ProtocolAuditLogModel,
     RecommendationDecisionHistoryModel,
     RecommendationModel,
     RepetitionMetricModel,
@@ -54,6 +56,7 @@ from .models import (
     TherapistModel,
 )
 from .schemas import (
+    ApproveExerciseProtocolInSchema,
     CreateSessionInSchema,
     ExerciseAssignmentOutSchema,
     LanguageUpdateSchema,
@@ -70,8 +73,10 @@ from .schemas import (
     UpdateAssignmentInSchema,
     TherapistAssignmentOutSchema,
     TherapistRepetitionMetricOutSchema,
+    TherapistSessionFeedbackInSchema,
     TherapistSessionOutSchema,
     TherapistSessionDetailOutSchema,
+    UpdateExerciseProtocolInSchema,
     RecommendationSupportingDataSchema,
     RecommendationDecisionHistoryOutSchema,
     TherapistRecommendationOutSchema,
@@ -94,6 +99,7 @@ from .speech_service import (
     get_default_voice_name,
 )
 from .coach_assistant import generate_coach_response
+from .migrations import upgrade_mobiphysio_schema
 from .security import hash_password, verify_password, needs_rehash
 
 DATABASE_URL = os.getenv(
@@ -442,10 +448,63 @@ def seed_initial_database(db: Session) -> None:
         )
         db.commit()
 
+    # Seed pending-approval MobiPhysio protocol shells (zero invented clinical thresholds)
+    mobiphysio_protocol_seeds = [
+        ("proto-mobiphysio-hip-flexion", 5, 0, "Hip_Flexion", "Hip Flexion"),
+        ("proto-mobiphysio-lumbar-flexion", 10, 1, "Lumbar_Flexion", "Lumbar Flexion"),
+        ("proto-mobiphysio-shoulder-abduction", 1, 2, "Shoulder_Abduction", "Shoulder Abduction"),
+        ("proto-mobiphysio-shoulder-circumduction", 3, 3, "Shoulder_Circumduction", "Shoulder Circumduction"),
+        ("proto-mobiphysio-shoulder-external-rotation", 2, 4, "Shoulder_External_Rotation", "Shoulder External Rotation"),
+    ]
+    seeded_any_proto = False
+    for proto_id, ex_id, onnx_id, ex_key, ex_name in mobiphysio_protocol_seeds:
+        if not db.query(ExerciseProtocolModel).filter_by(exercise_id=ex_id).first():
+            db.add(
+                ExerciseProtocolModel(
+                    protocol_id=proto_id,
+                    exercise_id=ex_id,
+                    onnx_exercise_id=onnx_id,
+                    exercise_key=ex_key,
+                    protocol_version="1.0.0-draft",
+                    requires_therapist_approval=True,
+                    approval_status="pending",
+                    approving_therapist_id=None,
+                    approving_therapist_name=None,
+                    approved_at=None,
+                    protocol_payload={
+                        "protocol_id": proto_id,
+                        "exercise_id": ex_id,
+                        "onnx_exercise_id": onnx_id,
+                        "exercise_key": ex_key,
+                        "exercise_name_en": ex_name,
+                        "protocol_version": "1.0.0-draft",
+                        "requires_therapist_approval": True,
+                        "approval_status": "pending",
+                        "approving_therapist_id": None,
+                        "approving_therapist_name": None,
+                        "approved_at": None,
+                        "approved_movement_parameters": {
+                            "target_range_deg": None,
+                            "min_valid_rep_range_deg": None,
+                            "rest_angle_deg": None,
+                            "max_safe_speed_deg_per_sec": None,
+                            "min_landmark_confidence": None,
+                            "requires_therapist_approval": True,
+                            "approval_status": "pending",
+                        },
+                        "error_detection_rules": [],
+                    },
+                )
+            )
+            seeded_any_proto = True
+    if seeded_any_proto:
+        db.commit()
+
 
 @app.on_event("startup")
 def on_startup() -> None:
     Base.metadata.create_all(bind=engine)
+    upgrade_mobiphysio_schema(engine)
     db = SessionLocal()
     try:
         seed_initial_database(db)
@@ -1186,6 +1245,8 @@ def _serialize_therapist_session(
         "range_of_motion_avg": avg_rom,
         "range_of_motion_target": target_rom,
         "scores_by_set": scores_by_set,
+        "assessment_report": session.assessment_report,
+        "therapist_feedback": session.therapist_feedback,
     }
 
     if not include_details:
@@ -1406,7 +1467,7 @@ def get_therapist_session_video(
     raw_uri = share_pref.video_uri.strip()
 
     # Path traversal detection
-    if ".." in raw_uri or "/./" in raw_uri or "\\." in raw_uri:
+    if ".." in raw_uri or "/./" in raw_uri or "\\.\\" in raw_uri:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: path traversal in video resource identifier is forbidden",
@@ -2433,6 +2494,7 @@ def create_session(
         mean_form_score=payload.mean_form_score,
         post_session_pain=payload.post_session_pain,
         detected_violations=payload.detected_violations,
+        assessment_report=payload.assessment_report,
     )
     db.add(session_row)
 
@@ -2489,6 +2551,8 @@ def create_session(
         "post_session_pain": session_row.post_session_pain,
         "repetition_metrics": metrics_out,
         "detected_violations": session_row.detected_violations,
+        "assessment_report": session_row.assessment_report,
+        "therapist_feedback": session_row.therapist_feedback,
     }
 
 
@@ -2804,4 +2868,245 @@ def post_coach_message(payload: CoachMessageInSchema):
         rep_count=payload.rep_count,
         form_score=payload.form_score,
     )
+
+
+# ==============================================================================
+# MOBIPHYSIO THERAPIST-GOVERNED PROTOCOLS & SESSION CLINICAL REVIEW APIs
+# ==============================================================================
+
+
+def _serialize_protocol_row(row: ExerciseProtocolModel) -> Dict[str, Any]:
+    payload = dict(row.protocol_payload or {})
+    payload.update(
+        {
+            "protocol_id": row.protocol_id,
+            "exercise_id": row.exercise_id,
+            "onnx_exercise_id": row.onnx_exercise_id,
+            "exercise_key": row.exercise_key,
+            "protocol_version": row.protocol_version,
+            "requires_therapist_approval": row.requires_therapist_approval,
+            "approval_status": row.approval_status,
+            "approving_therapist_id": row.approving_therapist_id,
+            "approving_therapist_name": row.approving_therapist_name,
+            "approved_at": row.approved_at,
+            "updated_at": row.updated_at,
+        }
+    )
+    return payload
+
+
+@app.get("/api/v1/protocols")
+def list_protocols_for_authenticated_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db),
+):
+    """Read-only protocol listing for authenticated patients and therapists."""
+    try:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired JWT token",
+        ) from exc
+    if payload.get("role") not in ("patient", "therapist"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized role")
+
+    rows = db.query(ExerciseProtocolModel).order_by(ExerciseProtocolModel.onnx_exercise_id.asc()).all()
+    return [_serialize_protocol_row(r) for r in rows]
+
+
+@app.get("/api/v1/therapist/protocols")
+def list_therapist_protocols(
+    therapist: TherapistModel = Depends(get_current_therapist),
+    db: Session = Depends(get_db),
+):
+    """Therapist-only listing of all five MobiPhysio protocols with approval state."""
+    rows = db.query(ExerciseProtocolModel).order_by(ExerciseProtocolModel.onnx_exercise_id.asc()).all()
+    return [_serialize_protocol_row(r) for r in rows]
+
+
+@app.put("/api/v1/therapist/protocols/{exercise_id}")
+def update_therapist_protocol(
+    exercise_id: int,
+    payload: UpdateExerciseProtocolInSchema,
+    therapist: TherapistModel = Depends(get_current_therapist),
+    db: Session = Depends(get_db),
+):
+    """
+    Therapist-only endpoint to configure protocol parameters/rules as a pending draft.
+    Patients receive 403 Forbidden and cannot edit clinical thresholds.
+    """
+    row = db.query(ExerciseProtocolModel).filter_by(exercise_id=exercise_id).first()
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No MobiPhysio protocol exists for exercise_id {exercise_id}.",
+        )
+
+    now_iso = datetime.utcnow().isoformat() + "Z"
+    proto = dict(row.protocol_payload or {})
+    if payload.therapist_approved_purpose_en is not None:
+        proto["therapist_approved_purpose_en"] = payload.therapist_approved_purpose_en
+    if payload.therapist_approved_purpose_ur is not None:
+        proto["therapist_approved_purpose_ur"] = payload.therapist_approved_purpose_ur
+    if payload.breathing_instructions_en is not None:
+        proto["breathing_instructions_en"] = payload.breathing_instructions_en
+    if payload.breathing_instructions_ur is not None:
+        proto["breathing_instructions_ur"] = payload.breathing_instructions_ur
+    if payload.easier_variation_en is not None:
+        proto["easier_variation_en"] = payload.easier_variation_en
+    if payload.easier_variation_ur is not None:
+        proto["easier_variation_ur"] = payload.easier_variation_ur
+    if payload.approved_movement_parameters is not None:
+        merged_params = dict(proto.get("approved_movement_parameters") or {})
+        merged_params.update(payload.approved_movement_parameters)
+        merged_params["approval_status"] = "pending"
+        proto["approved_movement_parameters"] = merged_params
+    if payload.rules is not None:
+        proto["error_detection_rules"] = payload.rules
+
+    row.protocol_version = payload.protocol_version
+    row.approval_status = "pending"
+    row.approving_therapist_id = None
+    row.approving_therapist_name = None
+    row.approved_at = None
+    row.protocol_payload = proto
+    row.updated_at = now_iso
+
+    db.add(
+        ProtocolAuditLogModel(
+            audit_id=f"paud-{uuid.uuid4().hex[:10]}",
+            protocol_id=row.protocol_id,
+            exercise_id=exercise_id,
+            therapist_id=therapist.therapist_id,
+            action="configured",
+            protocol_version=payload.protocol_version,
+            details={"configured_by": therapist.full_name},
+            created_at=now_iso,
+        )
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_protocol_row(row)
+
+
+@app.post("/api/v1/therapist/protocols/{exercise_id}/approve")
+def approve_therapist_protocol(
+    exercise_id: int,
+    payload: ApproveExerciseProtocolInSchema,
+    therapist: TherapistModel = Depends(get_current_therapist),
+    db: Session = Depends(get_db),
+):
+    """
+    Therapist-only approval sign-off for a MobiPhysio exercise protocol version.
+    Records approving_therapist_id, approved_at, and append-only audit log entry.
+    """
+    row = db.query(ExerciseProtocolModel).filter_by(exercise_id=exercise_id).first()
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No MobiPhysio protocol exists for exercise_id {exercise_id}.",
+        )
+
+    now_iso = datetime.utcnow().isoformat() + "Z"
+    proto = dict(row.protocol_payload or {})
+    if payload.therapist_approved_purpose_en is not None:
+        proto["therapist_approved_purpose_en"] = payload.therapist_approved_purpose_en
+    if payload.therapist_approved_purpose_ur is not None:
+        proto["therapist_approved_purpose_ur"] = payload.therapist_approved_purpose_ur
+    if payload.breathing_instructions_en is not None:
+        proto["breathing_instructions_en"] = payload.breathing_instructions_en
+    if payload.breathing_instructions_ur is not None:
+        proto["breathing_instructions_ur"] = payload.breathing_instructions_ur
+    if payload.easier_variation_en is not None:
+        proto["easier_variation_en"] = payload.easier_variation_en
+    if payload.easier_variation_ur is not None:
+        proto["easier_variation_ur"] = payload.easier_variation_ur
+
+    params = dict(proto.get("approved_movement_parameters") or {})
+    if payload.approved_movement_parameters:
+        params.update(payload.approved_movement_parameters)
+    params["approval_status"] = "approved"
+    proto["approved_movement_parameters"] = params
+
+    approved_rules_out = []
+    for r in payload.approved_rules:
+        has_threshold = (
+            r.approved_threshold is not None
+            or (r.approved_min is not None and r.approved_max is not None)
+        )
+        approved_rules_out.append(
+            {
+                "rule_id": r.rule_id,
+                "approved_threshold": r.approved_threshold,
+                "approved_min": r.approved_min,
+                "approved_max": r.approved_max,
+                "severity": r.severity,
+                "correction_en": r.correction_en,
+                "correction_ur": r.correction_ur,
+                "cooldown_ms": r.cooldown_ms or 4500,
+                "requires_session_pause": bool(r.requires_session_pause),
+                "requires_therapist_review": bool(r.requires_therapist_review),
+                "approval_status": "approved" if has_threshold else "pending",
+                "approving_therapist_id": therapist.therapist_id if has_threshold else None,
+                "approved_at": now_iso if has_threshold else None,
+            }
+        )
+    proto["error_detection_rules"] = approved_rules_out
+
+    row.protocol_version = payload.protocol_version
+    row.approval_status = "approved"
+    row.approving_therapist_id = therapist.therapist_id
+    row.approving_therapist_name = therapist.full_name
+    row.approved_at = now_iso
+    row.protocol_payload = proto
+    row.updated_at = now_iso
+
+    db.add(
+        ProtocolAuditLogModel(
+            audit_id=f"paud-{uuid.uuid4().hex[:10]}",
+            protocol_id=row.protocol_id,
+            exercise_id=exercise_id,
+            therapist_id=therapist.therapist_id,
+            action="approved",
+            protocol_version=payload.protocol_version,
+            details={"approved_rules_count": len(approved_rules_out)},
+            created_at=now_iso,
+        )
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_protocol_row(row)
+
+
+@app.post("/api/v1/therapist/sessions/{session_id}/feedback")
+def post_therapist_session_feedback(
+    session_id: str,
+    payload: TherapistSessionFeedbackInSchema,
+    therapist: TherapistModel = Depends(get_current_therapist),
+    db: Session = Depends(get_db),
+):
+    """Allows the assigned physiotherapist to record review feedback on a completed patient session."""
+    session_row = db.query(SessionModel).filter_by(session_id=session_id).first()
+    if not session_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session record not found",
+        )
+    assignment = session_row.assignment
+    patient = assignment.patient if assignment else None
+    if not patient or patient.therapist_id != therapist.therapist_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: session belongs to another clinician's patient",
+        )
+
+    session_row.therapist_feedback = payload.feedback_text.strip()
+    db.commit()
+    return {
+        "session_id": session_row.session_id,
+        "therapist_id": therapist.therapist_id,
+        "therapist_feedback": session_row.therapist_feedback,
+        "status": "saved",
+    }
 

@@ -11,6 +11,7 @@
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		6A7B2FE1072457E435291890 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */; };
 		AA1000012026113000000001 /* RehabIQ_Experiment3_Reconstruction.onnx in Resources */ = {isa = PBXBuildFile; fileRef = AA1000022026113000000002 /* RehabIQ_Experiment3_Reconstruction.onnx */; };
+		AA1000062026120100000006 /* rehabiq_mobiphysio_quality_v1.onnx in Resources */ = {isa = PBXBuildFile; fileRef = AA1000072026120100000007 /* rehabiq_mobiphysio_quality_v1.onnx */; };
 		AA1000032026113000000003 /* RehabIQModelAssetModule.m in Sources */ = {isa = PBXBuildFile; fileRef = AA1000042026113000000004 /* RehabIQModelAssetModule.m */; };
 		761780ED2CA45674006654EE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761780EC2CA45674006654EE /* AppDelegate.swift */; };
 		761780FF2CA45674006654EE /* HumanPoseDetectorPlugin.m in Sources */ = {isa = PBXBuildFile; fileRef = 761780FE2CA45674006654EE /* HumanPoseDetectorPlugin.m */; };
@@ -23,6 +24,7 @@
 		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = RehabIQ/Info.plist; sourceTree = "<group>"; };
 		13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = RehabIQ/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AA1000022026113000000002 /* RehabIQ_Experiment3_Reconstruction.onnx */ = {isa = PBXFileReference; lastKnownFileType = file; name = RehabIQ_Experiment3_Reconstruction.onnx; path = RehabIQ/Models/RehabIQ_Experiment3_Reconstruction.onnx; sourceTree = "<group>"; };
+		AA1000072026120100000007 /* rehabiq_mobiphysio_quality_v1.onnx */ = {isa = PBXFileReference; lastKnownFileType = file; name = rehabiq_mobiphysio_quality_v1.onnx; path = RehabIQ/Models/rehabiq_mobiphysio_quality_v1.onnx; sourceTree = "<group>"; };
 		AA1000042026113000000004 /* RehabIQModelAssetModule.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = RehabIQModelAssetModule.m; path = RehabIQ/RehabIQModelAssetModule.m; sourceTree = "<group>"; };
 		AA1000052026113000000005 /* RehabIQModelAssetModule.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = RehabIQModelAssetModule.h; path = RehabIQ/RehabIQModelAssetModule.h; sourceTree = "<group>"; };
 		3B4392A12AC88292D35C810B /* Pods-RehabIQ.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RehabIQ.debug.xcconfig"; path = "Target Support Files/Pods-RehabIQ/Pods-RehabIQ.debug.xcconfig"; sourceTree = "<group>"; };
@@ -56,6 +58,7 @@
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
 				13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */,
 				AA1000022026113000000002 /* RehabIQ_Experiment3_Reconstruction.onnx */,
+				AA1000072026120100000007 /* rehabiq_mobiphysio_quality_v1.onnx */,
 				AA1000042026113000000004 /* RehabIQModelAssetModule.m */,
 				AA1000052026113000000005 /* RehabIQModelAssetModule.h */,
 			);
@@ -173,6 +176,7 @@
 				13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
 				6A7B2FE1072457E435291890 /* PrivacyInfo.xcprivacy in Resources */,
 				AA1000012026113000000001 /* RehabIQ_Experiment3_Reconstruction.onnx in Resources */,
+				AA1000062026120100000006 /* rehabiq_mobiphysio_quality_v1.onnx in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

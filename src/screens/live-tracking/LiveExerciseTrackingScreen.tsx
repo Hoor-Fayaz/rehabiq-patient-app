@@ -66,6 +66,15 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     qualityStatus,
     ruleState,
     repetitionMetrics,
+    onnxQualityState,
+    activeProtocol,
+    sessionState,
+    latestAnalysis,
+    latestGuidance,
+    discomfortBanner,
+    reportDiscomfort,
+    markSessionCompleted,
+    buildSessionAssessmentReport,
     lockedPersonId,
     trackedPeople,
     focusStatus,
@@ -294,8 +303,10 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
   }, [qualityStatus.isReady, repetitionMetrics, ruleState.isPausedByQualityGate]);
 
   const handleFinishSession = async () => {
+    markSessionCompleted();
     azureSpeechService.stopSpeech();
     const completedAt = new Date().toISOString();
+    const assessmentReport = buildSessionAssessmentReport(2);
 
     const summary = sessionService.buildLocalSessionSummary({
       sessionId,
@@ -306,6 +317,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
       postSessionPain: 2,
       repetitionMetrics,
       detectedViolations: ruleState.allViolations,
+      assessmentReport,
     });
 
     const persisted = await recordCompletedSession(summary);
@@ -316,9 +328,19 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
   const displayExerciseTitle = isUr
     ? exercise.name_ur
     : (exercise.clinical_alias ?? exercise.name);
-  const activeFeedbackCue = isUr
-    ? ruleState.activeCueUr
-    : ruleState.activeCueEn;
+  const activeFeedbackCue = discomfortBanner
+    ? isUr
+      ? discomfortBanner.textUr
+      : discomfortBanner.textEn
+    : latestGuidance?.localizedCorrectionText
+      ? latestGuidance.localizedCorrectionText
+      : isUr
+        ? ruleState.activeCueUr
+        : ruleState.activeCueEn;
+
+  const sessionStateLabel =
+    strings.liveTracking.sessionStates?.[sessionState] ?? sessionState;
+  const activePhaseLabel = latestAnalysis?.movementPhase ?? ruleState.phase;
 
   return (
     <View style={styles.safeArea}>
@@ -451,6 +473,111 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </View>
         </View>
 
+        {/* On-Device MobiPhysio ONNX Quality Regression Score Pill (Non-Diagnostic Research Model) */}
+        <View style={styles.aiQualityRow}>
+          {!onnxQualityState.isSupportedExercise ? (
+            <View
+              testID="onnx-quality-unsupported"
+              style={[styles.aiQualityPill, styles.aiQualityUnsupportedPill]}>
+              <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                {strings.liveTracking.aiUnsupportedNote}
+              </Text>
+            </View>
+          ) : onnxQualityState.status === 'error' &&
+            onnxQualityState.rawPredictedScore === null ? (
+            <View
+              testID="onnx-quality-error"
+              style={[styles.aiQualityPill, styles.aiQualityErrorPill]}>
+              <Text style={[styles.aiQualityErrorText, isUr && styles.textRight]}>
+                {strings.liveTracking.aiErrorPrefix}
+                {onnxQualityState.errorMessage
+                  ? `: ${onnxQualityState.errorMessage}`
+                  : ''}
+              </Text>
+            </View>
+          ) : onnxQualityState.rawPredictedScore !== null ? (
+            <View
+              testID="onnx-quality-score"
+              style={[styles.aiQualityPill, styles.aiQualityReadyPill]}>
+              <View style={styles.aiQualityHeaderRow}>
+                <Text style={styles.aiQualityLabel}>
+                  {strings.liveTracking.aiQualityLabel}
+                </Text>
+                <Text style={styles.aiQualityScoreValue}>
+                  {onnxQualityState.rawPredictedScore.toFixed(1)}
+                  {onnxQualityState.isInferring ? ' …' : ''}
+                </Text>
+              </View>
+              <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                {onnxQualityState.status === 'error' && onnxQualityState.errorMessage
+                  ? `${strings.liveTracking.aiErrorPrefix}`
+                  : `${strings.liveTracking.aiResearchNote}${
+                      onnxQualityState.lastLatencyMs !== null
+                        ? ` • ${onnxQualityState.lastLatencyMs} ms`
+                        : ''
+                    }`}
+              </Text>
+            </View>
+          ) : (
+            <View
+              testID="onnx-quality-loading"
+              style={[styles.aiQualityPill, styles.aiQualityLoadingPill]}>
+              <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                {onnxQualityState.status === 'initializing'
+                  ? strings.liveTracking.aiLoadingModel
+                  : `${strings.liveTracking.aiBufferingPrefix}: ${onnxQualityState.bufferedFrames}/${onnxQualityState.requiredFrames}`}
+              </Text>
+            </View>
+          )}
+        </View>
+
+        {/* Session State, Movement Phase & Protocol Governance Strip */}
+        <View style={styles.sessionMetaRow}>
+          <View testID="live-session-state-pill" style={styles.sessionStatePill}>
+            <Text style={styles.sessionStateText}>
+              {sessionStateLabel} • {activePhaseLabel}
+            </Text>
+          </View>
+          {activeProtocol ? (
+            <View
+              testID="protocol-approval-pill"
+              style={[
+                styles.protocolStatusPill,
+                activeProtocol.approval_status === 'approved'
+                  ? styles.protocolApprovedPill
+                  : styles.protocolPendingPill,
+              ]}>
+              <Text style={styles.protocolStatusText}>
+                {activeProtocol.approval_status === 'approved'
+                  ? strings.liveTracking.protocolApprovedBadge
+                  : strings.liveTracking.protocolPendingBadge}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        {/* Starting Position Brief Instruction when in Ready state */}
+        {activeProtocol && sessionState === 'ready' ? (
+          <View style={styles.startingPositionBar}>
+            <Text
+              style={[styles.startingPositionText, isUr && styles.textRight]}
+              numberOfLines={2}>
+              {isUr
+                ? activeProtocol.starting_position_ur
+                : activeProtocol.starting_position_en}
+            </Text>
+          </View>
+        ) : null}
+
+        {/* Discomfort / Safety Pause Alert Banner */}
+        {discomfortBanner ? (
+          <View testID="discomfort-safety-banner" style={styles.discomfortBanner}>
+            <Text style={[styles.discomfortBannerText, isUr && styles.textRight]}>
+              {isUr ? discomfortBanner.textUr : discomfortBanner.textEn}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Real-time Diagnostic HUD with Real-time Wrist Coordinates */}
         <View style={styles.diagHudContainer}>
           <Text style={styles.diagHudText}>
@@ -544,6 +671,15 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
                 </Text>
               </View>
             </View>
+
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={strings.liveTracking.discomfortButton}
+              testID="report-discomfort-btn"
+              style={styles.discomfortCircleBtn}
+              onPress={() => void reportDiscomfort('Patient reported discomfort during session')}>
+              <Text style={styles.discomfortIconText}>!</Text>
+            </TouchableOpacity>
 
             <TouchableOpacity
               accessibilityRole="button"
@@ -754,6 +890,157 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.5,
+  },
+  aiQualityRow: {
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    marginTop: 6,
+    zIndex: 20,
+  },
+  aiQualityPill: {
+    backgroundColor: 'rgba(20, 28, 24, 0.88)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    maxWidth: '92%',
+    alignItems: 'center',
+  },
+  aiQualityReadyPill: {
+    borderColor: 'rgba(56, 189, 248, 0.45)',
+  },
+  aiQualityLoadingPill: {
+    borderColor: 'rgba(148, 163, 184, 0.35)',
+  },
+  aiQualityUnsupportedPill: {
+    borderColor: 'rgba(148, 163, 184, 0.28)',
+    backgroundColor: 'rgba(15, 23, 42, 0.76)',
+  },
+  aiQualityErrorPill: {
+    borderColor: 'rgba(239, 68, 68, 0.55)',
+    backgroundColor: 'rgba(127, 29, 29, 0.82)',
+  },
+  aiQualityHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+  },
+  aiQualityLabel: {
+    color: '#38BDF8',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  aiQualityScoreValue: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  aiQualitySubText: {
+    color: 'rgba(255, 255, 255, 0.78)',
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 1,
+    textAlign: 'center',
+  },
+  aiQualityErrorText: {
+    color: '#FECACA',
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  sessionMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    marginTop: 5,
+    zIndex: 20,
+  },
+  sessionStatePill: {
+    backgroundColor: 'rgba(15, 23, 42, 0.84)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.35)',
+  },
+  sessionStateText: {
+    color: '#E2E8F0',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  protocolStatusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  protocolApprovedPill: {
+    backgroundColor: 'rgba(16, 185, 129, 0.2)',
+    borderColor: 'rgba(16, 185, 129, 0.5)',
+  },
+  protocolPendingPill: {
+    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+    borderColor: 'rgba(245, 158, 11, 0.5)',
+  },
+  protocolStatusText: {
+    color: '#F8FAFC',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  startingPositionBar: {
+    backgroundColor: 'rgba(20, 28, 24, 0.82)',
+    marginHorizontal: 18,
+    marginTop: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    zIndex: 20,
+  },
+  startingPositionText: {
+    color: 'rgba(255, 255, 255, 0.88)',
+    fontSize: 11,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  discomfortBanner: {
+    backgroundColor: 'rgba(180, 83, 9, 0.92)',
+    marginHorizontal: 16,
+    marginTop: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(253, 224, 71, 0.45)',
+    zIndex: 20,
+  },
+  discomfortBannerText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  discomfortCircleBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(180, 83, 9, 0.88)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(253, 224, 71, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  discomfortIconText: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '900',
   },
   spacer: {
     flex: 1,

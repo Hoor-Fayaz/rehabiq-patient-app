@@ -150,6 +150,8 @@ class TherapistSessionOutSchema(BaseModel):
     range_of_motion_avg: float = 0.0
     range_of_motion_target: float = 0.0
     scores_by_set: List[float] = Field(default_factory=list)
+    assessment_report: Optional[Dict[str, Any]] = None
+    therapist_feedback: Optional[str] = None
 
 
 class TherapistSessionDetailOutSchema(TherapistSessionOutSchema):
@@ -269,6 +271,7 @@ class CreateSessionInSchema(BaseModel):
     post_session_pain: int = 0
     repetition_metrics: List[RepetitionMetricInSchema]
     detected_violations: List[Dict[str, Any]] = Field(default_factory=list)
+    assessment_report: Optional[Dict[str, Any]] = None
 
 
 class SharePreferenceInSchema(BaseModel):
@@ -336,4 +339,45 @@ class CoachMessageOutSchema(BaseModel):
     refused_autonomous_prescription: bool = False
     speech_prompt_en: Optional[str] = None
     speech_prompt_ur: Optional[str] = None
+
+
+class ProtocolRuleApprovalInSchema(BaseModel):
+    rule_id: str
+    approved_threshold: Optional[float] = None
+    approved_min: Optional[float] = None
+    approved_max: Optional[float] = None
+    severity: Literal["info", "mild", "moderate", "stop_session"]
+    correction_en: Optional[str] = None
+    correction_ur: Optional[str] = None
+    cooldown_ms: Optional[int] = Field(None, ge=1000, le=60000)
+    requires_session_pause: Optional[bool] = None
+    requires_therapist_review: Optional[bool] = None
+
+
+class UpdateExerciseProtocolInSchema(BaseModel):
+    protocol_version: str = Field(..., min_length=1)
+    therapist_approved_purpose_en: Optional[str] = None
+    therapist_approved_purpose_ur: Optional[str] = None
+    breathing_instructions_en: Optional[str] = None
+    breathing_instructions_ur: Optional[str] = None
+    easier_variation_en: Optional[str] = None
+    easier_variation_ur: Optional[str] = None
+    approved_movement_parameters: Optional[Dict[str, Any]] = None
+    rules: Optional[List[Dict[str, Any]]] = None
+
+
+class ApproveExerciseProtocolInSchema(BaseModel):
+    protocol_version: str = Field(..., min_length=1)
+    therapist_approved_purpose_en: Optional[str] = None
+    therapist_approved_purpose_ur: Optional[str] = None
+    breathing_instructions_en: Optional[str] = None
+    breathing_instructions_ur: Optional[str] = None
+    easier_variation_en: Optional[str] = None
+    easier_variation_ur: Optional[str] = None
+    approved_movement_parameters: Optional[Dict[str, Any]] = None
+    approved_rules: List[ProtocolRuleApprovalInSchema] = Field(default_factory=list)
+
+
+class TherapistSessionFeedbackInSchema(BaseModel):
+    feedback_text: str = Field(..., min_length=3, max_length=2000)
 

@@ -44,6 +44,9 @@ storage/
 # Recordings, Videos, Screenshots & Private Test Data
 test_recordings/
 model/Real_Data_Inference_Test/
+MobiPhysio_RawVideo_Validation/visuals/
+MobiPhysio_RawVideo_Validation/extracted_sequences/
+MobiPhysio_RawVideo_Validation/ts_pipeline_traces.json
 
 # React Native & Native Build Artifacts
 build/
