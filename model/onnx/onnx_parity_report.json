@@ -1,0 +1,32 @@
+{
+    "model": "/content/rehabiq_drive/MyDrive/RehabIQ_Dataset/MobiPhysio_temporal_fullrecord_144_v1/RehabIQ_LSTM_AE_MultiTask_V1/Final_ONNX_Deployment/rehabiq_mobiphysio_quality_v1.onnx",
+    "validation_samples": 108,
+    "wrapper_parity_max_difference": 0.0,
+    "onnx_parity": {
+        "passed": true,
+        "all_predictions_finite": true,
+        "max_absolute_difference": 7.62939453125e-06,
+        "mean_absolute_difference": 7.770679530949565e-07,
+        "atol": 0.001,
+        "rtol": 0.0001
+    },
+    "dynamic_batch_tests": [
+        {
+            "batch_size": 1,
+            "max_absolute_difference": 0.0,
+            "passed": true
+        },
+        {
+            "batch_size": 4,
+            "max_absolute_difference": 0.0,
+            "passed": true
+        },
+        {
+            "batch_size": 16,
+            "max_absolute_difference": 7.62939453125e-06,
+            "passed": true
+        }
+    ],
+    "test_data_accessed": false,
+    "training_performed": false
+}

@@ -100,6 +100,8 @@ class SessionModel(Base):
     mean_form_score = Column(Float, nullable=True)
     post_session_pain = Column(Integer, default=0, nullable=False)
     detected_violations = Column(JSON, default=list)
+    assessment_report = Column(JSON, nullable=True)
+    therapist_feedback = Column(Text, nullable=True)
 
     assignment = relationship(
         "ExerciseAssignmentModel", back_populates="sessions"
@@ -227,3 +229,38 @@ class RecommendationDecisionHistoryModel(Base):
     recommendation = relationship("RecommendationModel", back_populates="decision_history")
     patient = relationship("PatientModel")
     therapist = relationship("TherapistModel")
+
+
+class ExerciseProtocolModel(Base):
+    """
+    Therapist-governed exercise protocol definitions for the five supported MobiPhysio exercises.
+    Unapproved protocols/rules remain strictly pending and are never activated on patients.
+    """
+    __tablename__ = "exercise_protocol"
+
+    protocol_id = Column(String, primary_key=True, index=True)
+    exercise_id = Column(Integer, ForeignKey("exercise.exercise_id"), unique=True, nullable=False)
+    onnx_exercise_id = Column(Integer, nullable=False)
+    exercise_key = Column(String, nullable=False)
+    protocol_version = Column(String, default="1.0.0-draft", nullable=False)
+    requires_therapist_approval = Column(Boolean, default=True, nullable=False)
+    approval_status = Column(String, default="pending", nullable=False)
+    approving_therapist_id = Column(String, ForeignKey("therapist.therapist_id"), nullable=True)
+    approving_therapist_name = Column(String, nullable=True)
+    approved_at = Column(String, nullable=True)
+    protocol_payload = Column(JSON, nullable=False)
+    updated_at = Column(String, default=lambda: datetime.utcnow().isoformat(), nullable=False)
+
+
+class ProtocolAuditLogModel(Base):
+    """Append-only audit trail for physiotherapist protocol configuration and approvals."""
+    __tablename__ = "protocol_audit_log"
+
+    audit_id = Column(String, primary_key=True, index=True)
+    protocol_id = Column(String, ForeignKey("exercise_protocol.protocol_id"), nullable=False, index=True)
+    exercise_id = Column(Integer, nullable=False)
+    therapist_id = Column(String, ForeignKey("therapist.therapist_id"), nullable=False)
+    action = Column(String, nullable=False)  # 'configured' | 'approved' | 'rejected'
+    protocol_version = Column(String, nullable=False)
+    details = Column(JSON, nullable=True)
+    created_at = Column(String, default=lambda: datetime.utcnow().isoformat(), nullable=False)

@@ -1,0 +1,16 @@
+video_stem,participant_id,exercise_name,protocol_version,protocol_approval_status,total_rules_in_protocol,approved_rules_count,awaiting_approval_frames,insufficient_tracking_frames,patient_facing_corrections_emitted,coach_dispatched_instructions,coach_suppresses_when_unreliable,clinical_guidance_safety_pass
+E01_P05_AF_VLJ_GM,P05,Shoulder_Abduction,1.0.0-draft,pending,3,0,303,0,0,0,true,true
+E01_P23_AF_VFL_GM,P23,Shoulder_Abduction,1.0.0-draft,pending,3,0,265,0,0,0,true,true
+E01_P24_AF_VML_GM,P24,Shoulder_Abduction,1.0.0-draft,pending,3,0,242,14,0,0,true,true
+E03_P02_AF_VML_GM,P02,Shoulder_External_Rotation,1.0.0-draft,pending,3,0,202,0,0,0,true,true
+E03_P16_AF_VFL_GF,P16,Shoulder_External_Rotation,1.0.0-draft,pending,3,0,363,0,0,0,true,true
+E03_P23_AF_VO_GM,P23,Shoulder_External_Rotation,1.0.0-draft,pending,3,0,327,4,0,0,true,true
+E05_P07_AF_VHJ_GM,P07,Shoulder_Circumduction,1.0.0-draft,pending,3,0,185,0,0,0,true,true
+E05_P16_AF_VLL_GF,P16,Shoulder_Circumduction,1.0.0-draft,pending,3,0,280,0,0,0,true,true
+E05_P20_AF_VFL_GM,P20,Shoulder_Circumduction,1.0.0-draft,pending,3,0,370,0,0,0,true,true
+E07_P04_AF_VLL_GM,P04,Hip_Flexion,1.0.0-draft,pending,3,0,460,0,0,0,true,true
+E07_P08_AF_VLJ_GM,P08,Hip_Flexion,1.0.0-draft,pending,3,0,436,0,0,0,true,true
+E07_P23_AF_VFL_GM,P23,Hip_Flexion,1.0.0-draft,pending,3,0,531,0,0,0,true,true
+E08_P02_AF_VHJ_GM,P02,Lumbar_Flexion,1.0.0-draft,pending,3,0,446,0,0,0,true,true
+E08_P08_AF_VLJ_GM,P08,Lumbar_Flexion,1.0.0-draft,pending,3,0,475,0,0,0,true,true
+E08_P23_AF_VML_GM,P23,Lumbar_Flexion,1.0.0-draft,pending,3,0,579,0,0,0,true,true

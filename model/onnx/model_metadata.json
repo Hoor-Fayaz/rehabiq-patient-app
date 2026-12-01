@@ -1,0 +1,72 @@
+{
+    "model_name": "RehabIQ MobiPhysio Quality Regressor",
+    "model_version": "1.0.0",
+    "model_type": "LSTM regression",
+    "dataset": "MobiPhysio",
+    "supported_exercises": [
+        "Hip_Flexion",
+        "Lumbar_Flexion",
+        "Shoulder_Abduction",
+        "Shoulder_Circumduction",
+        "Shoulder_External_Rotation"
+    ],
+    "exercise_mapping": {
+        "Hip_Flexion": 0,
+        "Lumbar_Flexion": 1,
+        "Shoulder_Abduction": 2,
+        "Shoulder_Circumduction": 3,
+        "Shoulder_External_Rotation": 4
+    },
+    "input": {
+        "name": "pose_sequence",
+        "dtype": "float32",
+        "shape": [
+            "batch_size",
+            144,
+            17,
+            4
+        ],
+        "channels": [
+            "x",
+            "y",
+            "z",
+            "confidence"
+        ],
+        "second_input": {
+            "name": "exercise_id",
+            "dtype": "int64",
+            "shape": [
+                "batch_size"
+            ]
+        }
+    },
+    "output": {
+        "name": "predicted_quality_score",
+        "dtype": "float32",
+        "shape": [
+            "batch_size"
+        ],
+        "score_mean": 84.13540649414062,
+        "score_std": 14.371061325073242,
+        "score_units": "0-100 original score scale",
+        "output_clamping": false
+    },
+    "preprocessing": {
+        "sequence_length": 144,
+        "joints": 17,
+        "channels_per_joint": 4,
+        "featurewise_normalization": false,
+        "require_original_pose_pipeline": true,
+        "input_flattening": "Performed inside ONNX graph"
+    },
+    "deployment": {
+        "onnx_opset": 17,
+        "runtime": "ONNX Runtime",
+        "recommended_provider": "CPUExecutionProvider",
+        "dynamic_batch": true
+    },
+    "checkpoint": "/content/rehabiq_drive/MyDrive/RehabIQ_Dataset/MobiPhysio_temporal_fullrecord_144_v1/RehabIQ_LSTM_AE_MultiTask_V1/best_multitask_lstm_autoencoder.pt",
+    "checkpoint_sha256": "6587da8027ced4e1b38a4104221aa6f7e99f57e0fce274d789698190382fd2e0",
+    "test_data_accessed": false,
+    "clinical_certification": false
+}

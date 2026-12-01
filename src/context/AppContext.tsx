@@ -12,6 +12,7 @@ import { FIXED_12_EXERCISES } from '../constants/exercises';
 import { getStrings, isRTL as checkIsRTL, LocalizationStrings } from '../localization';
 import { authService } from '../services/authentication/authService';
 import { temporalModelService } from '../services/inference/temporalModelService';
+import { exerciseProtocolService } from '../services/protocols/protocolService';
 import {
   resolveExercisesWithAssignments,
   sessionService,
@@ -153,6 +154,7 @@ export const AppProvider: React.FC<{
         sessionService.fetchPatientSessions(),
         sessionService.fetchApprovedRecommendations(),
       ]);
+      void exerciseProtocolService.syncProtocolsFromBackend();
       setExercises(resolveExercisesWithAssignments(assignmentsData));
       setSessions(sessionsData);
       setRecommendations(recsData);
@@ -247,6 +249,9 @@ export const AppProvider: React.FC<{
             timestamp_ms: m.timestamp_ms,
           })),
           detected_violations: session.detected_violations,
+          ...(session.assessment_report
+            ? { assessment_report: session.assessment_report }
+            : {}),
         });
         setSessions(prev => [saved, ...prev]);
         return saved;

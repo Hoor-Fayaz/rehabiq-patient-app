@@ -47,6 +47,7 @@ export function normalizeToCommon17Joints(
   COMMON_17_JOINTS.forEach((jointName, idx) => {
     let x = 0;
     let y = 0;
+    let z = 0;
     let conf = 0;
 
     // 1. Prefer semantic named joint if available
@@ -55,6 +56,13 @@ export function normalizeToCommon17Joints(
       x = nj.x;
       y = nj.y;
       conf = nj.confidence;
+      const sourceIndex = indexMap[jointName];
+      const rawForZ =
+        (rawLandmarks && rawLandmarks[sourceIndex]) ||
+        (rawLandmarks && rawLandmarks.length === 17 ? rawLandmarks[idx] : undefined);
+      if (rawForZ && typeof rawForZ.z === 'number' && Number.isFinite(rawForZ.z)) {
+        z = rawForZ.z;
+      }
     } else {
       // 2. Fallback to array indexing
       const sourceIndex = indexMap[jointName];
@@ -62,6 +70,7 @@ export function normalizeToCommon17Joints(
       if (raw) {
         x = raw.x;
         y = raw.y;
+        z = typeof raw.z === 'number' && Number.isFinite(raw.z) ? raw.z : 0;
         conf =
           typeof raw.visibility === 'number'
             ? raw.visibility
@@ -79,7 +88,7 @@ export function normalizeToCommon17Joints(
       name: jointName,
       x: Math.max(0, Math.min(1, x)),
       y: Math.max(0, Math.min(1, y)),
-      z: 0,
+      z,
       confidence: Number(conf.toFixed(3)),
       isMissing,
       isInterpolated: false,

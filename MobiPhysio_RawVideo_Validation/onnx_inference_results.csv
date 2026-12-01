@@ -1,0 +1,16 @@
+video_stem,participant_id,exercise_name,onnx_exercise_id,app_exercise_id,variation_code,ground_truth_eaaq_score,pred_score_matched_v3,abs_err_matched_v3,latency_ms_matched_v3,pred_score_app_buffer,abs_err_app_buffer,latency_ms_app_buffer,score_diff_app_vs_v3,input_shape,pose_dtype,exercise_id_dtype,finite_prediction,clamping_applied,featurewise_zscore_applied
+E01_P05_AF_VLJ_GM,P05,Shoulder_Abduction,2,1,VLJ,81.9048,88.3388,6.434,11.45,89.058,7.1532,9.8,0.7192,1x144x17x4,float32,int64,true,false,false
+E01_P23_AF_VFL_GM,P23,Shoulder_Abduction,2,1,VFL,50.9524,82.4142,31.4618,8.2,90.0588,39.1064,7.17,7.6446,1x144x17x4,float32,int64,true,false,false
+E01_P24_AF_VML_GM,P24,Shoulder_Abduction,2,1,VML,100,86.3132,13.6868,40.57,88.7622,11.2378,11.82,2.449,1x144x17x4,float32,int64,true,false,false
+E03_P02_AF_VML_GM,P02,Shoulder_External_Rotation,4,2,VML,16.6667,78.0307,61.364,5.25,87.5923,70.9256,5.32,9.5616,1x144x17x4,float32,int64,true,false,false
+E03_P16_AF_VFL_GF,P16,Shoulder_External_Rotation,4,2,VFL,75.2381,77.9685,2.7304,6.01,86.9746,11.7365,4.22,9.0061,1x144x17x4,float32,int64,true,false,false
+E03_P23_AF_VO_GM,P23,Shoulder_External_Rotation,4,2,VO,100,80.2172,19.7828,4.05,91.3728,8.6272,4.12,11.1555,1x144x17x4,float32,int64,true,false,false
+E05_P07_AF_VHJ_GM,P07,Shoulder_Circumduction,3,3,VHJ,54.2857,88.6302,34.3445,7.3,90.8147,36.529,6.9,2.1845,1x144x17x4,float32,int64,true,false,false
+E05_P16_AF_VLL_GF,P16,Shoulder_Circumduction,3,3,VLL,90.4762,88.5676,1.9086,7.39,89.5345,0.9417,7.8,0.9669,1x144x17x4,float32,int64,true,false,false
+E05_P20_AF_VFL_GM,P20,Shoulder_Circumduction,3,3,VFL,100,84.834,15.166,4.31,89.9289,10.0711,3.98,5.0949,1x144x17x4,float32,int64,true,false,false
+E07_P04_AF_VLL_GM,P04,Hip_Flexion,0,5,VLL,88.0952,86.5563,1.5389,12.31,93.1183,5.0231,5.5,6.5619,1x144x17x4,float32,int64,true,false,false
+E07_P08_AF_VLJ_GM,P08,Hip_Flexion,0,5,VLJ,44.2857,86.6153,42.3296,5.89,92.833,48.5473,5.71,6.2177,1x144x17x4,float32,int64,true,false,false
+E07_P23_AF_VFL_GM,P23,Hip_Flexion,0,5,VFL,100,86.5691,13.4309,15.91,86.9967,13.0033,12.84,0.4276,1x144x17x4,float32,int64,true,false,false
+E08_P02_AF_VHJ_GM,P02,Lumbar_Flexion,1,10,VHJ,100,95.4585,4.5415,6.44,94.7325,5.2675,4.23,-0.726,1x144x17x4,float32,int64,true,false,false
+E08_P08_AF_VLJ_GM,P08,Lumbar_Flexion,1,10,VLJ,69.0476,95.0812,26.0336,5.36,95.0026,25.955,4.6,-0.0786,1x144x17x4,float32,int64,true,false,false
+E08_P23_AF_VML_GM,P23,Lumbar_Flexion,1,10,VML,100,93.9073,6.0927,4.84,92.4203,7.5797,5.34,-1.487,1x144x17x4,float32,int64,true,false,false

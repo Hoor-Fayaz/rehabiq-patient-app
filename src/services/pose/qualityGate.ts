@@ -117,11 +117,17 @@ export function evaluateCaptureQualityGate(
 
   const requiredJointsVisible = missingRequiredJoints.length === 0;
 
-  // Evaluate framing & distance from visible landmarks
+  // Evaluate posture-aware framing & distance from visible landmarks.
+  // Hip Flexion (5) and Lumbar Flexion (10) may be performed supine (horizontal on a mat),
+  // whereas standing exercises retain vertical bounding-box checks.
+  const supportsSupinePosture =
+    exercise.exercise_id === 5 || exercise.exercise_id === 10;
+
   let distancePassed = false;
   let framingPassed = false;
   let isTooClose = false;
   let isOffCenter = false;
+  let isSupineHorizontal = false;
 
   if (allVisibleYs.length >= 2) {
     const minY = Math.min(...allVisibleYs);
@@ -129,31 +135,89 @@ export function evaluateCaptureQualityGate(
     const minX = Math.min(...allVisibleXs);
     const maxX = Math.max(...allVisibleXs);
     const spanY = maxY - minY;
+    const spanX = maxX - minX;
     const avgX = allVisibleXs.reduce((a, b) => a + b, 0) / allVisibleXs.length;
+    const avgY = allVisibleYs.reduce((a, b) => a + b, 0) / allVisibleYs.length;
 
-    // Too close if body spans more than 94% of frame height or feet cut off at edges
-    isTooClose =
-      spanY > 0.94 ||
-      (maxY > 0.98 &&
-        missingRequiredJoints.some(
-          j => j.includes('ankle') || j.includes('knee'),
-        ));
-    // Off-center if average X is too close to left or right margin
-    isOffCenter = avgX < 0.16 || avgX > 0.84;
+    // Detect horizontal supine trunk alignment when exercise supports supine execution
+    if (supportsSupinePosture) {
+      const ls = frame.joints.left_shoulder;
+      const rs = frame.joints.right_shoulder;
+      const lh = frame.joints.left_hip;
+      const rh = frame.joints.right_hip;
+      const hasLeftTrunk = ls && !ls.isMissing && lh && !lh.isMissing;
+      const hasRightTrunk = rs && !rs.isMissing && rh && !rh.isMissing;
+      let trunkHorizontal = false;
+      if (hasLeftTrunk || hasRightTrunk) {
+        const shX =
+          hasLeftTrunk && hasRightTrunk
+            ? (ls.x + rs.x) / 2
+            : hasLeftTrunk
+              ? ls.x
+              : rs.x;
+        const shY =
+          hasLeftTrunk && hasRightTrunk
+            ? (ls.y + rs.y) / 2
+            : hasLeftTrunk
+              ? ls.y
+              : rs.y;
+        const hipX =
+          hasLeftTrunk && hasRightTrunk
+            ? (lh.x + rh.x) / 2
+            : hasLeftTrunk
+              ? lh.x
+              : rh.x;
+        const hipY =
+          hasLeftTrunk && hasRightTrunk
+            ? (lh.y + rh.y) / 2
+            : hasLeftTrunk
+              ? lh.y
+              : rh.y;
+        trunkHorizontal = Math.abs(shX - hipX) > Math.abs(shY - hipY);
+      }
+      isSupineHorizontal = trunkHorizontal || spanX > spanY * 1.15;
+    }
 
     // Reject if any required joint is cut off at the edge of the viewport
     const isRequiredCutOff =
       reqVisibleYs.some(y => y < 0.04 || y > 0.96) ||
       reqVisibleXs.some(x => x < 0.04 || x > 0.96);
 
-    const notCropped = minX > 0.01 && maxX < 0.99 && minY > 0.01 && maxY < 0.99 && !isRequiredCutOff;
-    distancePassed = !isTooClose && spanY >= 0.15;
-    framingPassed = notCropped && !isOffCenter && requiredJointsVisible;
+    const notCropped =
+      minX > 0.01 && maxX < 0.99 && minY > 0.01 && maxY < 0.99 && !isRequiredCutOff;
+
+    if (isSupineHorizontal) {
+      // Supine posture: body lies horizontally, so validate horizontal span and vertical centering
+      isTooClose = spanX > 0.94 || spanY > 0.94;
+      isOffCenter = avgX < 0.12 || avgX > 0.88 || avgY < 0.12 || avgY > 0.88;
+      distancePassed = !isTooClose && spanX >= 0.25;
+      framingPassed = notCropped && !isOffCenter && requiredJointsVisible;
+    } else {
+      // Standing posture: retain original vertical bounding-box checks
+      isTooClose =
+        spanY > 0.94 ||
+        (maxY > 0.98 &&
+          missingRequiredJoints.some(
+            j => j.includes('ankle') || j.includes('knee'),
+          ));
+      isOffCenter = avgX < 0.16 || avgX > 0.84;
+      distancePassed = !isTooClose && spanY >= 0.15;
+      framingPassed = notCropped && !isOffCenter && requiredJointsVisible;
+    }
   }
 
+  const leftAnkleVisible = Boolean(
+    frame.joints['left_ankle'] && !frame.joints['left_ankle'].isMissing,
+  );
+  const rightAnkleVisible = Boolean(
+    frame.joints['right_ankle'] && !frame.joints['right_ankle'].isMissing,
+  );
+  // Side-view / supine exercises may occlude the far-side ankle behind the near leg;
+  // frontal bilateral lower-limb exercises continue requiring both ankles.
   const anklesVisible =
-    Boolean(frame.joints['left_ankle'] && !frame.joints['left_ankle'].isMissing &&
-            frame.joints['right_ankle'] && !frame.joints['right_ankle'].isMissing);
+    isSupineHorizontal || exercise.capture_view === 'Side'
+      ? leftAnkleVisible || rightAnkleVisible
+      : leftAnkleVisible && rightAnkleVisible;
 
   const legsRequired = exercise.required_joints.some(
     j => j.includes('ankle') || j.includes('knee'),

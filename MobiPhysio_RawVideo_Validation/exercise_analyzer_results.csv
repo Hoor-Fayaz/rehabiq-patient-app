@@ -1,0 +1,16 @@
+video_stem,participant_id,exercise_name,onnx_exercise_id,sampled_frames,valid_pose_frames,reliable_frames,unreliable_frames,reliability_rate,insufficient_landmark_events,low_confidence_events,mean_reliable_confidence,observed_phases,min_primary_angle_deg,max_primary_angle_deg,mean_primary_angle_deg,mean_trunk_inclination_deg,compensation_indicator_keys,synthetic_degraded_false_reliable,synthetic_degraded_false_corrections
+E01_P05_AF_VLJ_GM,P05,Shoulder_Abduction,2,303,303,303,0,1,0,0,0.9543,HOLD|LOWERING|RAISING|READY,20,179,100.49,1.91,elbowExtensionDeg|shoulderTiltDeg|trunkLeanDeg|trunkLeanDirection,0,0
+E01_P23_AF_VFL_GM,P23,Shoulder_Abduction,2,265,265,265,0,1,0,0,0.9928,HOLD|LOWERING|RAISING|READY,22,180,98.09,3.79,elbowExtensionDeg|shoulderTiltDeg|trunkLeanDeg|trunkLeanDirection,0,0
+E01_P24_AF_VML_GM,P24,Shoulder_Abduction,2,256,253,242,14,0.9453,14,0,0.9565,HOLD|LOWERING|RAISING|READY|UNKNOWN,8,180,95.16,2.6,elbowExtensionDeg|shoulderTiltDeg|trunkLeanDeg|trunkLeanDirection,0,0
+E03_P02_AF_VML_GM,P02,Shoulder_External_Rotation,4,202,202,202,0,1,0,0,0.9918,HOLD|READY|ROTATING_IN|ROTATING_OUT,0,40,9.74,7.98,elbowFlexionAngleDeg|elbowTrunkDriftNorm|trunkLeanDeg,0,0
+E03_P16_AF_VFL_GF,P16,Shoulder_External_Rotation,4,363,363,363,0,1,0,0,0.9923,HOLD|READY|ROTATING_IN|ROTATING_OUT,1,90,51.96,7.71,elbowFlexionAngleDeg|elbowTrunkDriftNorm|trunkLeanDeg,0,0
+E03_P23_AF_VO_GM,P23,Shoulder_External_Rotation,4,331,328,327,4,0.9879,4,0,0.974,HOLD|READY|ROTATING_IN|ROTATING_OUT|UNKNOWN,0,90,42.75,2.6,elbowFlexionAngleDeg|elbowTrunkDriftNorm|trunkLeanDeg,0,0
+E05_P07_AF_VHJ_GM,P07,Shoulder_Circumduction,3,185,185,185,0,1,0,0,0.988,CIRCLING|READY,69,225,138.43,4.97,circularityRatio|radiusNorm|shoulderTiltDeg|trunkSwayDeg,0,0
+E05_P16_AF_VLL_GF,P16,Shoulder_Circumduction,3,280,280,280,0,1,0,0,0.9403,CIRCLING|READY,73,282,155.76,5.22,circularityRatio|radiusNorm|shoulderTiltDeg|trunkSwayDeg,0,0
+E05_P20_AF_VFL_GM,P20,Shoulder_Circumduction,3,370,370,370,0,1,0,0,0.9872,CIRCLING|READY,78,258,137.54,3.56,circularityRatio|radiusNorm|shoulderTiltDeg|trunkSwayDeg,0,0
+E07_P04_AF_VLL_GM,P04,Hip_Flexion,0,460,460,460,0,1,0,0,0.998,RAISING|READY,0,31,2.87,88.66,kneeAngleDeg|trunkInclinationDeg,0,0
+E07_P08_AF_VLJ_GM,P08,Hip_Flexion,0,436,436,436,0,1,0,0,0.996,LOWERING|RAISING|READY,0,100,5.97,88.39,kneeAngleDeg|trunkInclinationDeg,0,0
+E07_P23_AF_VFL_GM,P23,Hip_Flexion,0,531,531,531,0,1,0,0,0.9816,HOLD|LOWERING|RAISING|READY,0,155,65.39,86.53,kneeAngleDeg|trunkInclinationDeg,0,0
+E08_P02_AF_VHJ_GM,P02,Lumbar_Flexion,1,446,446,446,0,1,0,0,0.9923,FLEXING|HOLD|READY|RETURNING,0,163,65.76,87.85,kneeAngleDeg|trunkInclinationDeg,0,0
+E08_P08_AF_VLJ_GM,P08,Lumbar_Flexion,1,475,475,475,0,1,0,0,0.9946,FLEXING|HOLD|READY|RETURNING,0,123,45.32,88.14,kneeAngleDeg|trunkInclinationDeg,0,0
+E08_P23_AF_VML_GM,P23,Lumbar_Flexion,1,579,579,579,0,1,0,0,0.9869,FLEXING|HOLD|READY|RETURNING,0,166,78.01,86.6,kneeAngleDeg|trunkInclinationDeg,0,0

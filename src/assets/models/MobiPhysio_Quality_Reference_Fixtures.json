@@ -1,0 +1,51 @@
+{
+  "model_name": "RehabIQ MobiPhysio Quality Regressor",
+  "model_version": "1.0.0",
+  "model_sha256": "68359d74bd4c9eca2c04f6ec96ac33944d460c2eb7ba02f53aa22f790b7d404f",
+  "onnxruntime_version": "1.24.3",
+  "execution_provider": "cpu",
+  "fixtures_source": "Five_Exercise_Real_Test_Fixtures.json",
+  "reference_predictions": {
+    "Hip_Flexion": {
+      "onnx_exercise_id": 0,
+      "predicted_quality_score": 86.87833404541016,
+      "output_dims": [
+        1
+      ],
+      "output_dtype": "float32"
+    },
+    "Lumbar_Flexion": {
+      "onnx_exercise_id": 1,
+      "predicted_quality_score": 95.49700164794922,
+      "output_dims": [
+        1
+      ],
+      "output_dtype": "float32"
+    },
+    "Shoulder_Abduction": {
+      "onnx_exercise_id": 2,
+      "predicted_quality_score": 84.50749206542969,
+      "output_dims": [
+        1
+      ],
+      "output_dtype": "float32"
+    },
+    "Shoulder_Circumduction": {
+      "onnx_exercise_id": 3,
+      "predicted_quality_score": 85.49315643310547,
+      "output_dims": [
+        1
+      ],
+      "output_dtype": "float32"
+    },
+    "Shoulder_External_Rotation": {
+      "onnx_exercise_id": 4,
+      "predicted_quality_score": 80.87701416015625,
+      "output_dims": [
+        1
+      ],
+      "output_dtype": "float32"
+    }
+  },
+  "deterministic_synthetic_id2_score": 86.04352569580078
+}

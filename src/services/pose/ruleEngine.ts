@@ -10,6 +10,16 @@ import {
   calculateJointAngleDeg,
   calculateTrunkLeanDeg,
 } from '../../utils/geometry';
+import {
+  hipFlexionProtocol,
+  lumbarFlexionProtocol,
+  shoulderCircumductionProtocol,
+  shoulderExternalRotationProtocol,
+} from '../../data/exerciseProtocols';
+import { analyzeHipFlexionFrame } from '../exerciseAnalysis/hipFlexionAnalyzer';
+import { analyzeLumbarFlexionFrame } from '../exerciseAnalysis/lumbarFlexionAnalyzer';
+import { analyzeShoulderCircumductionFrame } from '../exerciseAnalysis/shoulderCircumductionAnalyzer';
+import { analyzeShoulderExternalRotationFrame } from '../exerciseAnalysis/shoulderExternalRotationAnalyzer';
 import { evaluateShoulderAbductionFrame } from './shoulderAbductionEvaluator';
 
 export interface RuleEngineState {
@@ -27,6 +37,9 @@ export interface RuleEngineState {
   isPausedByQualityGate: boolean;
   activeViolations: MovementRuleViolation[];
   activeSide?: 'left' | 'right' | 'bilateral';
+  lastCompletedRepTimestampMs?: number;
+  circumductionLastBearingDeg?: number | null;
+  circumductionAccumulatedDeg?: number;
 }
 
 export interface CompletedRepetitionData {
@@ -64,6 +77,9 @@ export function createInitialRuleEngineState(
     isPausedByQualityGate: false,
     activeViolations: [],
     activeSide: 'left',
+    lastCompletedRepTimestampMs: undefined,
+    circumductionLastBearingDeg: null,
+    circumductionAccumulatedDeg: 0,
   };
 }
 
@@ -104,6 +120,8 @@ export function processFrameWithRuleEngine(
         activeCueEn: qualityStatus.guidanceMessageEn,
         activeCueUr: qualityStatus.guidanceMessageUr,
         activeViolations: [],
+        circumductionLastBearingDeg: null,
+        circumductionAccumulatedDeg: 0,
       },
       completedRepetition: null,
     };
@@ -115,10 +133,137 @@ export function processFrameWithRuleEngine(
       : exercise.default_target_range;
 
   const nextAttemptRepNo = prevState.repCount + 1;
+  const MIN_REP_COOLDOWN_MS = 400;
+  const isWithinRepCooldown =
+    typeof prevState.lastCompletedRepTimestampMs === 'number' &&
+    frame.timestampMs - prevState.lastCompletedRepTimestampMs < MIN_REP_COOLDOWN_MS;
+
+  // =========================================================================
+  // SPECIALIZED CIRCULAR FSM: SHOULDER CIRCUMDUCTION (exercise_id === 3)
+  // =========================================================================
+  if (exercise.exercise_id === 3) {
+    const analysis = analyzeShoulderCircumductionFrame(frame, {
+      protocol: shoulderCircumductionProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+          circumductionLastBearingDeg: null,
+          circumductionAccumulatedDeg: 0,
+        },
+        completedRepetition: null,
+      };
+    }
+
+    const bearing = analysis.primaryAngleDeg;
+    const activeSide: 'left' | 'right' =
+      analysis.activeSide === 'right' ? 'right' : 'left';
+    const armElevDeg = calculateJointAngleDeg(
+      frame.joints[`${activeSide}_hip`],
+      frame.joints[`${activeSide}_shoulder`],
+      frame.joints[`${activeSide}_wrist`],
+    );
+
+    let accumulated = prevState.circumductionAccumulatedDeg ?? 0;
+    const prevBearing = prevState.circumductionLastBearingDeg ?? null;
+    if (prevBearing !== null) {
+      let stepDeg = Math.abs(bearing - prevBearing);
+      if (stepDeg > 180) {
+        stepDeg = 360 - stepDeg;
+      }
+      // Accumulate continuous circular sweep (including smooth pass through bottom of circle);
+      // ignore sensor micro-jitter (< 2°) and single-frame teleport jumps (> 120°).
+      if (stepDeg >= 2 && stepDeg <= 120 && (armElevDeg >= 15 || analysis.movementPhase === 'CIRCLING' || accumulated >= 25)) {
+        accumulated += stepDeg;
+      } else if (stepDeg < 2 && armElevDeg < 15 && accumulated < 60) {
+        accumulated = 0;
+      }
+    }
+
+    let nextPhase: MovementPhase = prevState.phase;
+    let nextAttemptState = prevState.attemptState || 'IDLE';
+    let nextRepCount = prevState.repCount;
+    let completedRepetition: CompletedRepetitionData | null = null;
+    let lastRepTs = prevState.lastCompletedRepTimestampMs;
+
+    if (accumulated >= 330 && !isWithinRepCooldown) {
+      nextRepCount = Math.min(targetReps, prevState.repCount + 1);
+      nextAttemptState = 'COMPLETED_ACCEPTED';
+      completedRepetition = {
+        repNo: nextRepCount,
+        setNo: prevState.currentSet,
+        peakAngleDeg: Math.round(accumulated),
+        targetAngleDeg: 360,
+        ruleFormScore: 95,
+        isAccepted: true,
+        violations: [],
+      };
+      accumulated = 0;
+      nextPhase = 'REST';
+      lastRepTs = frame.timestampMs;
+    } else if (accumulated >= 270) {
+      nextPhase = 'ECCENTRIC';
+      nextAttemptState = 'IN_PROGRESS';
+    } else if (accumulated >= 180) {
+      nextPhase = 'PEAK';
+      nextAttemptState = 'IN_PROGRESS';
+    } else if (accumulated >= 60) {
+      nextPhase = 'CONCENTRIC';
+      nextAttemptState = 'IN_PROGRESS';
+    } else {
+      nextPhase = 'REST';
+    }
+
+    const activeCueEn =
+      nextRepCount >= targetReps
+        ? 'Target completed! Great job.'
+        : completedRepetition
+          ? 'Great circular repetition! Keep the motion smooth.'
+          : nextPhase === 'REST'
+            ? 'Ready — perform smooth controlled shoulder circles.'
+            : `Continue circular motion (${Math.round(accumulated)}° / 360°).`;
+    const activeCueUr =
+      nextRepCount >= targetReps
+        ? 'ہدف مکمل ہو گیا! شاندار کارکردگی۔'
+        : completedRepetition
+          ? 'بہترین گول حرکت! رفتار متوازن رکھیں۔'
+          : nextPhase === 'REST'
+            ? 'تیار ہو جائیں — کندھے کو آہستہ گول دائرے میں گھمائیں۔'
+            : `گول حرکت جاری رکھیں (${Math.round(accumulated)}° / 360°)۔`;
+
+    return {
+      state: {
+        ...prevState,
+        phase: nextPhase,
+        repCount: nextRepCount,
+        attemptState: nextAttemptState,
+        currentRepPeakAngleDeg: completedRepetition ? 0 : Math.round(accumulated),
+        currentRepViolations: [],
+        lastMeasuredAngleDeg: Math.round(bearing),
+        activeCueEn,
+        activeCueUr,
+        isPausedByQualityGate: false,
+        activeViolations: [],
+        activeSide,
+        lastCompletedRepTimestampMs: lastRepTs,
+        circumductionLastBearingDeg: bearing,
+        circumductionAccumulatedDeg: accumulated,
+      },
+      completedRepetition,
+    };
+  }
+
   let measuredExcursionDeg = 0;
   let rawAngleDeg = 0;
   let detectedFrameViolations: MovementRuleViolation[] = [];
   let detectedActiveSide: 'left' | 'right' | 'bilateral' = prevState.activeSide || 'left';
+  let customPeakRatio: number | null = null;
+  let customStartRatio: number | null = null;
 
   // =========================================================================
   // EXERCISE-SPECIFIC EVALUATION
@@ -135,6 +280,74 @@ export function processFrameWithRuleEngine(
     rawAngleDeg = analysis.rawAbductionAngleDeg;
     detectedFrameViolations = analysis.violations;
     detectedActiveSide = analysis.activeSide;
+  } else if (exercise.exercise_id === 2) {
+    // Shoulder External Rotation: use existing analyzer outward forearm angle & phases
+    const analysis = analyzeShoulderExternalRotationFrame(frame, {
+      protocol: shoulderExternalRotationProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+        },
+        completedRepetition: null,
+      };
+    }
+    measuredExcursionDeg = analysis.primaryAngleDeg;
+    rawAngleDeg = analysis.primaryAngleDeg;
+    detectedActiveSide =
+      analysis.activeSide === 'axial' ? 'left' : analysis.activeSide;
+    customStartRatio = 0.25;
+    customPeakRatio = 0.60;
+  } else if (exercise.exercise_id === 5) {
+    // Hip Flexion (supine or standing): use rotation-invariant existing Hip Flexion analyzer
+    const analysis = analyzeHipFlexionFrame(frame, {
+      protocol: hipFlexionProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+        },
+        completedRepetition: null,
+      };
+    }
+    measuredExcursionDeg = analysis.primaryAngleDeg;
+    rawAngleDeg = 180 - analysis.primaryAngleDeg;
+    detectedActiveSide =
+      analysis.activeSide === 'right' ? 'right' : 'left';
+    customStartRatio = 0.22;
+    customPeakRatio = 0.55;
+  } else if (exercise.exercise_id === 10) {
+    // Lumbar Flexion (supine or standing): use rotation-invariant existing Lumbar Flexion analyzer
+    const analysis = analyzeLumbarFlexionFrame(frame, {
+      protocol: lumbarFlexionProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+        },
+        completedRepetition: null,
+      };
+    }
+    measuredExcursionDeg = analysis.primaryAngleDeg;
+    rawAngleDeg = 180 - analysis.primaryAngleDeg;
+    detectedActiveSide = 'bilateral';
+    customStartRatio = 0.22;
+    customPeakRatio = 0.55;
   } else {
     // General / Leg / Trunk exercise evaluation
     const [jointAName, vertexBName, jointCName] = exercise.primary_angle_joints;
@@ -249,10 +462,16 @@ export function processFrameWithRuleEngine(
   }
 
   // Finite State Machine Thresholds with Hysteresis
-  // Start threshold requires intentional movement (>= 25% of target or min 18°)
-  const startThreshold = Math.max(18, Math.round(targetDeg * 0.25));
-  // Peak threshold requires reaching at least 78% of prescribed target
-  const peakThreshold = Math.max(25, Math.round(targetDeg * 0.78));
+  // Start threshold requires intentional movement (>= 25% of target or min 18°, or analyzer-specific ratio)
+  const startThreshold = Math.max(
+    customStartRatio !== null ? 15 : 18,
+    Math.round(targetDeg * (customStartRatio ?? 0.25)),
+  );
+  // Peak threshold requires reaching prescribed target ratio (78% default; analyzer-calibrated for MobiPhysio exercises)
+  const peakThreshold = Math.max(
+    25,
+    Math.round(targetDeg * (customPeakRatio ?? 0.78)),
+  );
   // Rest return threshold requires returning within 22° of baseline rest
   const restReturnThreshold = Math.min(22, Math.max(10, Math.round(targetDeg * 0.22)));
 
@@ -263,6 +482,7 @@ export function processFrameWithRuleEngine(
   let nextRepCount = prevState.repCount;
   let nextRejectedCount = prevState.rejectedCount || 0;
   let allViolations = [...prevState.allViolations];
+  let nextLastRepTs = prevState.lastCompletedRepTimestampMs;
 
   // =========================================================================
   // FSM REPETITION PHASE & ACCEPTANCE LOGIC
@@ -338,48 +558,53 @@ export function processFrameWithRuleEngine(
   } else if (prevState.phase === 'ECCENTRIC') {
     if (measuredExcursionDeg <= restReturnThreshold) {
       // Returned to baseline rest from peak phase
-      // Strict Repetition Acceptance: Check if any form violations occurred
-      const hasFormViolations = updatedRepViolations.length > 0;
+      // Guard against rapid duplicate repetition triggers on noisy boundary frames
+      if (!isWithinRepCooldown) {
+        // Strict Repetition Acceptance: Check if any form violations occurred
+        const hasFormViolations = updatedRepViolations.length > 0;
 
-      if (!hasFormViolations) {
-        // ACCEPTED REPETITION!
-        nextRepCount = Math.min(targetReps, prevState.repCount + 1);
-        nextAttemptState = 'COMPLETED_ACCEPTED';
-        const romRatio = Math.min(1, peakAngle / Math.max(1, targetDeg));
-        const ruleFormScore = Math.max(90, Math.min(100, Math.round(romRatio * 100)));
+        if (!hasFormViolations) {
+          // ACCEPTED REPETITION!
+          nextRepCount = Math.min(targetReps, prevState.repCount + 1);
+          nextAttemptState = 'COMPLETED_ACCEPTED';
+          const romRatio = Math.min(1, peakAngle / Math.max(1, targetDeg));
+          const ruleFormScore = Math.max(90, Math.min(100, Math.round(romRatio * 100)));
 
-        completedRepetition = {
-          repNo: nextRepCount,
-          setNo: prevState.currentSet,
-          peakAngleDeg: peakAngle,
-          targetAngleDeg: targetDeg,
-          ruleFormScore,
-          isAccepted: true,
-          violations: [],
-        };
-      } else {
-        // REJECTED REPETITION! (Had form errors like bent elbow, shoulder hiking, trunk lean)
-        // DO NOT increment accepted repCount!
-        nextRejectedCount += 1;
-        nextAttemptState = 'COMPLETED_REJECTED';
-        const primaryViolation = updatedRepViolations[0];
-        const ruleFormScore = Math.max(
-          40,
-          Math.min(65, 80 - updatedRepViolations.length * 12),
-        );
+          completedRepetition = {
+            repNo: nextRepCount,
+            setNo: prevState.currentSet,
+            peakAngleDeg: peakAngle,
+            targetAngleDeg: targetDeg,
+            ruleFormScore,
+            isAccepted: true,
+            violations: [],
+          };
+          nextLastRepTs = frame.timestampMs;
+        } else {
+          // REJECTED REPETITION! (Had form errors like bent elbow, shoulder hiking, trunk lean)
+          // DO NOT increment accepted repCount!
+          nextRejectedCount += 1;
+          nextAttemptState = 'COMPLETED_REJECTED';
+          const primaryViolation = updatedRepViolations[0];
+          const ruleFormScore = Math.max(
+            40,
+            Math.min(65, 80 - updatedRepViolations.length * 12),
+          );
 
-        completedRepetition = {
-          repNo: nextAttemptRepNo,
-          setNo: prevState.currentSet,
-          peakAngleDeg: peakAngle,
-          targetAngleDeg: targetDeg,
-          ruleFormScore,
-          isAccepted: false,
-          rejectionReasonEn: primaryViolation.title_en,
-          rejectionReasonUr: primaryViolation.title_ur,
-          violations: updatedRepViolations,
-        };
-        allViolations = [...allViolations, ...updatedRepViolations];
+          completedRepetition = {
+            repNo: nextAttemptRepNo,
+            setNo: prevState.currentSet,
+            peakAngleDeg: peakAngle,
+            targetAngleDeg: targetDeg,
+            ruleFormScore,
+            isAccepted: false,
+            rejectionReasonEn: primaryViolation.title_en,
+            rejectionReasonUr: primaryViolation.title_ur,
+            violations: updatedRepViolations,
+          };
+          allViolations = [...allViolations, ...updatedRepViolations];
+          nextLastRepTs = frame.timestampMs;
+        }
       }
 
       nextPhase = 'REST';
@@ -441,6 +666,7 @@ export function processFrameWithRuleEngine(
       isPausedByQualityGate: false,
       activeViolations: detectedFrameViolations,
       activeSide: detectedActiveSide,
+      lastCompletedRepTimestampMs: nextLastRepTs,
     },
     completedRepetition,
   };

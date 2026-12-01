@@ -10,9 +10,14 @@ RCT_EXPORT_MODULE(RehabIQModelAsset);
 
 - (NSDictionary *)constantsToExport {
   NSString *path = [[NSBundle mainBundle] pathForResource:@"RehabIQ_Experiment3_Reconstruction" ofType:@"onnx"];
+  NSString *mobiphysioPath = [[NSBundle mainBundle] pathForResource:@"rehabiq_mobiphysio_quality_v1" ofType:@"onnx"];
+  if (!mobiphysioPath) {
+    mobiphysioPath = [[NSBundle mainBundle] pathForResource:@"rehabiq_mobiphysio_quality_v1" ofType:@"onnx" inDirectory:@"Models"];
+  }
   NSString *resourceDir = [[NSBundle mainBundle] resourcePath];
   return @{
     @"defaultModelPath": path ?: @"",
+    @"mobiphysioQualityModelPath": mobiphysioPath ?: @"",
     @"resourcePath": resourceDir ?: @""
   };
 }

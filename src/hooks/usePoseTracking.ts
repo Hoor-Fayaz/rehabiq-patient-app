@@ -1,16 +1,42 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CaptureQualityStatus,
   DetectedPersonCandidate,
   ExerciseWithAssignment,
+  LiveSessionState,
   NormalizedPoseFrame,
   PoseSourceType,
   RepetitionMetric,
+  SessionAssessmentReport,
   SupportedLanguage,
   TemporalInferenceResult,
 } from '../types';
 import { findTappedPersonCandidate } from '../utils/geometry';
 import { temporalModelService } from '../services/inference/temporalModelService';
+import {
+  getMobiPhysioExerciseByAppId,
+  MOBIPHYSIO_QUALITY_MODEL_CONFIG,
+} from '../services/ai/mobiphysioModelConfig';
+import { PoseSequenceBuffer } from '../services/ai/poseSequenceBuffer';
+import {
+  rehabiqOnnxService,
+  RehabIQQualityOnnxService,
+} from '../services/ai/rehabiqOnnxService';
+import { ExerciseProtocol } from '../data/exerciseProtocols';
+import { exerciseProtocolService } from '../services/protocols/protocolService';
+import {
+  analyzeMobiPhysioExerciseFrame,
+  MovementAnalysisResult,
+} from '../services/exerciseAnalysis';
+import {
+  DiscomfortSafetyGuidance,
+  GuidanceEngine,
+  GuidanceEvaluationResult,
+} from '../services/exerciseAnalysis/guidanceEngine';
+import {
+  liveCoachAdapter,
+  LiveCoachGuidanceAdapter,
+} from '../services/rag/liveCoachAdapter';
 import {
   interpolateShortPoseGaps,
   normalizeToCommon17Joints,
@@ -28,12 +54,79 @@ import {
 } from '../services/pose/personTracker';
 import { azureSpeechService } from '../services/speech/azureSpeechService';
 
+export type LiveOnnxQualityStatus =
+  | 'unsupported'
+  | 'initializing'
+  | 'buffering'
+  | 'ready'
+  | 'error';
+
+export interface LiveOnnxQualityState {
+  status: LiveOnnxQualityStatus;
+  isSupportedExercise: boolean;
+  onnxExerciseId: 0 | 1 | 2 | 3 | 4 | null;
+  bufferedFrames: number;
+  requiredFrames: number;
+  /** Raw un-clamped float32 score from predicted_quality_score (preserved for logging/evaluation). */
+  rawPredictedScore: number | null;
+  /** True while an asynchronous ONNX inference call is in flight; last valid score stays visible. */
+  isInferring: boolean;
+  lastLatencyMs: number | null;
+  lastUpdatedAtMs: number | null;
+  errorMessage: string | null;
+  modelName: string;
+}
+
 export interface UsePoseTrackingOptions {
   exercise: ExerciseWithAssignment;
   poseSource: PoseSourceType;
   language: SupportedLanguage;
   sessionId: string;
   initialLockedPersonId?: string | null;
+  /** Optional ONNX service instance (defaults to app-lifecycle singleton rehabiqOnnxService). */
+  onnxService?: RehabIQQualityOnnxService;
+  /** Minimum interval between live ONNX quality inference calls in milliseconds (default: 2000ms). */
+  onnxInferenceIntervalMs?: number;
+  /** Optional protocol override (e.g. therapist-approved protocol version). */
+  protocolOverride?: ExerciseProtocol | null;
+  /** Optional live coach speech adapter override. */
+  coachAdapter?: LiveCoachGuidanceAdapter;
+}
+
+function createInitialOnnxQualityState(
+  appExerciseId: number,
+  isAlreadyInitialized: boolean,
+): LiveOnnxQualityState {
+  const mapping = getMobiPhysioExerciseByAppId(appExerciseId);
+  if (!mapping) {
+    return {
+      status: 'unsupported',
+      isSupportedExercise: false,
+      onnxExerciseId: null,
+      bufferedFrames: 0,
+      requiredFrames: MOBIPHYSIO_QUALITY_MODEL_CONFIG.SEQUENCE_LENGTH,
+      rawPredictedScore: null,
+      isInferring: false,
+      lastLatencyMs: null,
+      lastUpdatedAtMs: null,
+      errorMessage: null,
+      modelName: MOBIPHYSIO_QUALITY_MODEL_CONFIG.MODEL_NAME,
+    };
+  }
+
+  return {
+    status: isAlreadyInitialized ? 'buffering' : 'initializing',
+    isSupportedExercise: true,
+    onnxExerciseId: mapping.onnxExerciseId,
+    bufferedFrames: 0,
+    requiredFrames: MOBIPHYSIO_QUALITY_MODEL_CONFIG.SEQUENCE_LENGTH,
+    rawPredictedScore: null,
+    isInferring: false,
+    lastLatencyMs: null,
+    lastUpdatedAtMs: null,
+    errorMessage: null,
+    modelName: MOBIPHYSIO_QUALITY_MODEL_CONFIG.MODEL_NAME,
+  };
 }
 
 export function usePoseTracking({
@@ -42,6 +135,10 @@ export function usePoseTracking({
   language,
   sessionId,
   initialLockedPersonId,
+  onnxService = rehabiqOnnxService,
+  onnxInferenceIntervalMs = 2000,
+  protocolOverride,
+  coachAdapter = liveCoachAdapter,
 }: UsePoseTrackingOptions) {
   const targetRangeDeg =
     exercise.assignment?.target_range ?? exercise.default_target_range;
@@ -74,14 +171,266 @@ export function usePoseTracking({
   const [focusStatus, setFocusStatus] = useState<PatientFocusStatus>(
     initialLockedPersonId ? 'explicit_locked' : 'unlocked',
   );
-  const [isPausedByUser, setIsPausedByUser] = useState<boolean>(false);
+  const activeProtocol = useMemo<ExerciseProtocol | null>(
+    () =>
+      protocolOverride !== undefined
+        ? protocolOverride
+        : exerciseProtocolService.getProtocolForExercise(exercise.exercise_id),
+    [exercise.exercise_id, protocolOverride],
+  );
+
+  const [isPausedByUser, setIsPausedByUserState] = useState<boolean>(false);
+  const [sessionState, setSessionState] = useState<LiveSessionState>('ready');
+  const [latestAnalysis, setLatestAnalysis] =
+    useState<MovementAnalysisResult | null>(null);
+  const [latestGuidance, setLatestGuidance] =
+    useState<GuidanceEvaluationResult | null>(null);
+  const [discomfortBanner, setDiscomfortBanner] =
+    useState<DiscomfortSafetyGuidance | null>(null);
+  const [onnxQualityState, setOnnxQualityState] = useState<LiveOnnxQualityState>(
+    () =>
+      createInitialOnnxQualityState(
+        exercise.exercise_id,
+        onnxService.isInitialized(),
+      ),
+  );
 
   const trackerRef = useRef<PersonTracker>(new PersonTracker(45));
   const sequenceBufferRef = useRef<NormalizedPoseFrame[]>([]);
   const activeRepFramesRef = useRef<NormalizedPoseFrame[]>([]);
+  const onnxSequenceBufferRef = useRef<PoseSequenceBuffer>(
+    new PoseSequenceBuffer(),
+  );
+  const guidanceEngineRef = useRef<GuidanceEngine>(new GuidanceEngine());
+  const previousAnalysisRef = useRef<MovementAnalysisResult | null>(null);
+  const sessionStartedMsRef = useRef<number>(Date.now());
+  const pauseCountRef = useRef<number>(0);
+  const discomfortReportsRef = useRef<Array<{ timestamp_ms: number; note?: string }>>([]);
+  const onnxPredictionsHistoryRef = useRef<
+    Array<{ score: number; latency_ms: number | null; timestamp_ms: number }>
+  >([]);
+  const trackingStatsRef = useRef<{
+    totalFrames: number;
+    reliableFrames: number;
+    insufficientTrackingFrames: number;
+    confidenceSum: number;
+  }>({
+    totalFrames: 0,
+    reliableFrames: 0,
+    insufficientTrackingFrames: 0,
+    confidenceSum: 0,
+  });
+  const onnxGenerationRef = useRef<number>(0);
+  const onnxInFlightRef = useRef<boolean>(false);
+  const lastOnnxInferenceMsRef = useRef<number>(0);
+  const lastReportedBufferCountRef = useRef<number>(0);
   const consecutiveMissingRef = useRef<number>(0);
   const frameCounterRef = useRef<number>(0);
   const ruleStateRef = useRef<RuleEngineState>(createInitialRuleEngineState(1));
+
+  const setIsPausedByUser = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setIsPausedByUserState(prev => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        if (resolved && !prev) {
+          pauseCountRef.current += 1;
+          setSessionState('paused');
+          coachAdapter.stop();
+        } else if (!resolved && prev) {
+          setDiscomfortBanner(null);
+          setSessionState('tracking');
+        }
+        return resolved;
+      });
+    },
+    [coachAdapter],
+  );
+
+  const reportDiscomfort = useCallback(
+    (note?: string) => {
+      const nowMs = Date.now();
+      discomfortReportsRef.current.push({
+        timestamp_ms: nowMs,
+        ...(note ? { note } : {}),
+      });
+      const safetyCue = guidanceEngineRef.current.buildDiscomfortStopGuidance(nowMs);
+      setDiscomfortBanner(safetyCue);
+      setIsPausedByUser(true);
+      void coachAdapter.deliverDiscomfortPauseCue(safetyCue, language);
+      return safetyCue;
+    },
+    [coachAdapter, language, setIsPausedByUser],
+  );
+
+  const markSessionCompleted = useCallback(() => {
+    coachAdapter.stop();
+    setSessionState('completed');
+  }, [coachAdapter]);
+
+  const buildSessionAssessmentReport = useCallback(
+    (postSessionPain: number): SessionAssessmentReport => {
+      const nowMs = Date.now();
+      const durationSeconds = Math.max(
+        1,
+        Math.round((nowMs - sessionStartedMsRef.current) / 1000),
+      );
+      const preds = [...onnxPredictionsHistoryRef.current];
+      const meanPred =
+        preds.length > 0
+          ? Number(
+              (
+                preds.reduce((acc, p) => acc + p.score, 0) / preds.length
+              ).toFixed(4),
+            )
+          : null;
+      const latestPred = preds.length > 0 ? preds[preds.length - 1].score : null;
+      const stats = trackingStatsRef.current;
+      const avgConf =
+        stats.totalFrames > 0
+          ? Number((stats.confidenceSum / stats.totalFrames).toFixed(3))
+          : 0;
+      const mapping = getMobiPhysioExerciseByAppId(exercise.exercise_id);
+
+      return {
+        session_id: sessionId,
+        exercise_id: exercise.exercise_id,
+        exercise_name: exercise.name,
+        is_mobiphysio_model_supported: mapping !== null,
+        onnx_exercise_id: mapping ? mapping.onnxExerciseId : null,
+        protocol_version: activeProtocol?.protocol_version ?? null,
+        protocol_approval_status: activeProtocol?.approval_status ?? 'not_applicable',
+        approving_therapist_id: activeProtocol?.approving_therapist_id ?? null,
+        duration_seconds: durationSeconds,
+        pause_count: pauseCountRef.current,
+        completed_reps: ruleStateRef.current.repCount,
+        incomplete_reps: ruleStateRef.current.rejectedCount,
+        model_assessment: {
+          model_name: MOBIPHYSIO_QUALITY_MODEL_CONFIG.MODEL_NAME,
+          is_clinically_validated: false,
+          predictions: preds,
+          mean_predicted_score: meanPred,
+          latest_predicted_score: latestPred,
+        },
+        rule_observations: {
+          approved_rule_violations: guidanceEngineRef.current
+            .getViolationHistory()
+            .map(v => ({
+              rule_id: v.ruleId,
+              rule_name: v.ruleName,
+              severity: v.severity,
+              measured_value: v.measuredValue,
+              approved_threshold: v.approvedThreshold,
+              units: v.units,
+              movement_phase: v.movementPhase,
+              requires_therapist_review: v.requiresTherapistReview,
+              timestamp_ms: v.timestampMs,
+            })),
+          guidance_delivered: guidanceEngineRef.current
+            .getGuidanceHistory()
+            .map(g => ({
+              rule_id: g.ruleId,
+              severity: g.severity,
+              text_en: g.textEn,
+              text_ur: g.textUr,
+              language: g.language,
+              timestamp_ms: g.timestampMs,
+            })),
+        },
+        tracking_quality: {
+          total_frames: stats.totalFrames,
+          reliable_frames: stats.reliableFrames,
+          insufficient_tracking_frames: stats.insufficientTrackingFrames,
+          average_confidence: avgConf,
+        },
+        patient_reported: {
+          post_session_pain: postSessionPain,
+          discomfort_reported: discomfortReportsRef.current.length > 0,
+          discomfort_reports: [...discomfortReportsRef.current],
+        },
+      };
+    },
+    [activeProtocol, exercise.exercise_id, exercise.name, sessionId],
+  );
+
+  // Reset rolling 144-frame ONNX sequence buffer & guidance engine on exercise/session switch and initialize model once
+  useEffect(() => {
+    onnxGenerationRef.current += 1;
+    const currentGen = onnxGenerationRef.current;
+    onnxInFlightRef.current = false;
+    lastOnnxInferenceMsRef.current = 0;
+    lastReportedBufferCountRef.current = 0;
+    onnxSequenceBufferRef.current.reset(exercise.exercise_id);
+    guidanceEngineRef.current.reset();
+    previousAnalysisRef.current = null;
+    onnxPredictionsHistoryRef.current = [];
+    sessionStartedMsRef.current = Date.now();
+    pauseCountRef.current = 0;
+    discomfortReportsRef.current = [];
+    trackingStatsRef.current = {
+      totalFrames: 0,
+      reliableFrames: 0,
+      insufficientTrackingFrames: 0,
+      confidenceSum: 0,
+    };
+    setLatestAnalysis(null);
+    setLatestGuidance(null);
+    setDiscomfortBanner(null);
+    setSessionState('ready');
+
+    const mapping = getMobiPhysioExerciseByAppId(exercise.exercise_id);
+    if (!mapping) {
+      setOnnxQualityState(createInitialOnnxQualityState(exercise.exercise_id, false));
+      return;
+    }
+
+    if (onnxService.isInitialized()) {
+      setOnnxQualityState(createInitialOnnxQualityState(exercise.exercise_id, true));
+      return;
+    }
+
+    setOnnxQualityState(createInitialOnnxQualityState(exercise.exercise_id, false));
+    void onnxService.initialize().then(initRes => {
+      if (onnxGenerationRef.current !== currentGen) {
+        return;
+      }
+      if (initRes.success) {
+        setOnnxQualityState(prev => ({
+          ...prev,
+          status: prev.rawPredictedScore !== null ? 'ready' : 'buffering',
+          errorMessage: null,
+        }));
+      } else {
+        setOnnxQualityState(prev => ({
+          ...prev,
+          status: 'error',
+          errorMessage:
+            initRes.errorMessage ?? 'Unable to initialize ONNX quality model.',
+        }));
+      }
+    });
+
+    return () => {
+      onnxGenerationRef.current += 1;
+      onnxInFlightRef.current = false;
+    };
+  }, [exercise.exercise_id, sessionId, onnxService]);
+
+  const resetOnnxQualitySequence = useCallback(() => {
+    onnxSequenceBufferRef.current.reset(exercise.exercise_id);
+    lastReportedBufferCountRef.current = 0;
+    lastOnnxInferenceMsRef.current = 0;
+    setOnnxQualityState(prev => ({
+      ...prev,
+      bufferedFrames: 0,
+      status: prev.isSupportedExercise
+        ? onnxService.isInitialized()
+          ? prev.rawPredictedScore !== null
+            ? 'ready'
+            : 'buffering'
+          : prev.status
+        : 'unsupported',
+    }));
+  }, [exercise.exercise_id, onnxService]);
 
   // Initialize tracker with initialLockedPersonId if provided
   if (initialLockedPersonId && trackerRef.current.getLockedTrackId() !== initialLockedPersonId) {
@@ -153,6 +502,20 @@ export function usePoseTracking({
         setCurrentFrame(null);
         sequenceBufferRef.current = []; // Clear sequence buffer: no stale frames interpolated across absences
         activeRepFramesRef.current = []; // Clear rep buffer: no repetitions generated from disconnected frames
+        if (onnxSequenceBufferRef.current.length > 0) {
+          onnxSequenceBufferRef.current.markTrackingLost(); // Prevent stale landmarks across frame exits
+          lastReportedBufferCountRef.current = 0;
+          setOnnxQualityState(prev =>
+            prev.isSupportedExercise
+              ? { ...prev, bufferedFrames: 0 }
+              : prev,
+          );
+        }
+        trackingStatsRef.current.totalFrames += 1;
+        trackingStatsRef.current.insufficientTrackingFrames += 1;
+        coachAdapter.stop();
+        setSessionState('insufficient_tracking');
+        setLatestAnalysis(null);
         const gate = evaluateCaptureQualityGate(null, exercise, {
           brightness,
           sharpness,
@@ -222,6 +585,203 @@ export function usePoseTracking({
       // Accumulate frames for the current repetition sequence
       activeRepFramesRef.current.push(latestFrame);
 
+      // Accumulate validated frames in 144-frame rolling buffer for MobiPhysio ONNX quality regression
+      // Runs asynchronously at a controlled cadence; never blocks camera or interferes with rep counting
+      const mobiphysioMapping = getMobiPhysioExerciseByAppId(exercise.exercise_id);
+      if (mobiphysioMapping) {
+        const pushRes = onnxSequenceBufferRef.current.push(
+          latestFrame,
+          exercise.exercise_id,
+        );
+
+        const shouldUpdateCount =
+          pushRes.didReset ||
+          pushRes.bufferedFrames === 0 ||
+          pushRes.bufferedFrames === pushRes.requiredFrames ||
+          Math.abs(pushRes.bufferedFrames - lastReportedBufferCountRef.current) >= 6;
+
+        if (shouldUpdateCount) {
+          lastReportedBufferCountRef.current = pushRes.bufferedFrames;
+          setOnnxQualityState(prev => ({
+            ...prev,
+            bufferedFrames: pushRes.bufferedFrames,
+          }));
+        }
+
+        const cadenceElapsed =
+          lastOnnxInferenceMsRef.current === 0 ||
+          timestampMs - lastOnnxInferenceMsRef.current >= onnxInferenceIntervalMs;
+
+        if (
+          pushRes.isReady &&
+          cadenceElapsed &&
+          onnxService.isInitialized() &&
+          !onnxService.isInferenceBusy() &&
+          !onnxInFlightRef.current
+        ) {
+          let builtTensor = null;
+          try {
+            builtTensor = onnxSequenceBufferRef.current.buildTensor();
+          } catch (prepErr) {
+            const prepMsg =
+              prepErr instanceof Error
+                ? prepErr.message
+                : 'Failed to prepare 144-frame pose tensor.';
+            setOnnxQualityState(prev => ({
+              ...prev,
+              status: 'error',
+              errorMessage: prepMsg,
+            }));
+          }
+
+          if (builtTensor) {
+            onnxInFlightRef.current = true;
+            lastOnnxInferenceMsRef.current = timestampMs;
+            const runGen = onnxGenerationRef.current;
+
+            // Keep last valid score visible while running a fresh inference
+            setOnnxQualityState(prev => ({
+              ...prev,
+              bufferedFrames: pushRes.bufferedFrames,
+              isInferring: true,
+            }));
+
+            void onnxService
+              .predictQualityScore({
+                poseSequence: builtTensor.data,
+                dims: builtTensor.dims,
+                onnxExerciseId: builtTensor.onnxExerciseId,
+              })
+              .then(pred => {
+                onnxInFlightRef.current = false;
+                if (onnxGenerationRef.current !== runGen) {
+                  return;
+                }
+                if (pred.success && pred.predictedQualityScore !== null) {
+                  onnxPredictionsHistoryRef.current.push({
+                    score: pred.predictedQualityScore,
+                    latency_ms: pred.latencyMs,
+                    timestamp_ms: Date.now(),
+                  });
+                  setOnnxQualityState(prev => ({
+                    ...prev,
+                    status: 'ready',
+                    isInferring: false,
+                    rawPredictedScore: pred.predictedQualityScore,
+                    lastLatencyMs: pred.latencyMs,
+                    lastUpdatedAtMs: Date.now(),
+                    errorMessage: null,
+                  }));
+                } else if (pred.errorCode !== 'INFERENCE_IN_PROGRESS') {
+                  setOnnxQualityState(prev => ({
+                    ...prev,
+                    status: 'error',
+                    isInferring: false,
+                    lastLatencyMs: pred.latencyMs,
+                    errorMessage:
+                      pred.errorMessage ?? 'ONNX quality inference failed.',
+                  }));
+                } else {
+                  setOnnxQualityState(prev => ({
+                    ...prev,
+                    isInferring: false,
+                  }));
+                }
+              })
+              .catch(err => {
+                onnxInFlightRef.current = false;
+                if (onnxGenerationRef.current !== runGen) {
+                  return;
+                }
+                setOnnxQualityState(prev => ({
+                  ...prev,
+                  status: 'error',
+                  isInferring: false,
+                  errorMessage:
+                    err instanceof Error
+                      ? err.message
+                      : 'ONNX quality inference failed.',
+                }));
+              });
+          }
+        }
+      }
+
+      // Run exercise-specific MobiPhysio movement analyzer & therapist-approved guidance engine (5 supported exercises only)
+      trackingStatsRef.current.totalFrames += 1;
+      const frameJointsArr = Object.values(latestFrame.joints);
+      const frameAvgConf =
+        frameJointsArr.length > 0
+          ? frameJointsArr.reduce((acc, j) => acc + j.confidence, 0) /
+            frameJointsArr.length
+          : 0;
+      trackingStatsRef.current.confidenceSum += frameAvgConf;
+
+      let approvedGuidanceEmitted = false;
+      if (activeProtocol) {
+        const analysis = analyzeMobiPhysioExerciseFrame({
+          frame: latestFrame,
+          appExerciseId: exercise.exercise_id,
+          protocolOverride: activeProtocol,
+          recentFrames: sequenceBufferRef.current,
+          previousResult: previousAnalysisRef.current,
+        });
+
+        if (analysis) {
+          previousAnalysisRef.current = analysis;
+          setLatestAnalysis(analysis);
+
+          if (!analysis.isReliable) {
+            trackingStatsRef.current.insufficientTrackingFrames += 1;
+            coachAdapter.stop();
+            setSessionState('insufficient_tracking');
+          } else {
+            trackingStatsRef.current.reliableFrames += 1;
+          }
+
+          const guidanceOut = guidanceEngineRef.current.evaluate({
+            analysis,
+            protocol: activeProtocol,
+            language,
+          });
+          setLatestGuidance(guidanceOut);
+
+          if (guidanceOut.requiresSessionPause) {
+            setIsPausedByUser(true);
+            setSessionState('paused');
+          } else if (guidanceOut.activeCorrection && analysis.isReliable) {
+            setSessionState('guidance_required');
+          } else if (analysis.isReliable) {
+            setSessionState(
+              analysis.movementPhase === 'READY' ? 'tracking' : 'exercise_active',
+            );
+          }
+
+          if (guidanceOut.shouldNotify && guidanceOut.activeCorrection) {
+            approvedGuidanceEmitted = true;
+            void coachAdapter.deliverApprovedGuidance({
+              exerciseNameEn: activeProtocol.exercise_name_en,
+              exerciseNameUr: activeProtocol.exercise_name_ur,
+              movementPhase: analysis.movementPhase,
+              violation: guidanceOut.activeCorrection,
+              language,
+              isTrackingReliable: analysis.isReliable,
+              isSessionPaused: isPausedByUser,
+            });
+          }
+        }
+      } else {
+        if (!gate.isReady) {
+          trackingStatsRef.current.insufficientTrackingFrames += 1;
+          setSessionState('insufficient_tracking');
+        } else {
+          trackingStatsRef.current.reliableFrames += 1;
+          setSessionState(
+            ruleStateRef.current.phase === 'REST' ? 'tracking' : 'exercise_active',
+          );
+        }
+      }
+
       // Run separate joint-angle / state-based rule engine (FR-03)
       const targetReps =
         exercise.assignment?.prescribed_reps ?? exercise.default_reps ?? 12;
@@ -236,8 +796,8 @@ export function usePoseTracking({
       ruleStateRef.current = stepOut.state;
       setRuleState(stepOut.state);
 
-      // Trigger continuous bilingual voice guidance when quality gate passes
-      if (gate.isReady) {
+      // Trigger continuous bilingual voice guidance when quality gate passes and no higher-priority approved correction just fired
+      if (gate.isReady && !approvedGuidanceEmitted) {
         void azureSpeechService.speakCue(
           stepOut.state.activeCueEn,
           stepOut.state.activeCueUr,
@@ -277,7 +837,20 @@ export function usePoseTracking({
           });
       }
     },
-    [exercise, isPausedByUser, language, lockedPersonId, poseSource, sessionId, targetRangeDeg],
+    [
+      activeProtocol,
+      coachAdapter,
+      exercise,
+      isPausedByUser,
+      language,
+      lockedPersonId,
+      onnxInferenceIntervalMs,
+      onnxService,
+      poseSource,
+      sessionId,
+      setIsPausedByUser,
+      targetRangeDeg,
+    ],
   );
 
   return {
@@ -286,6 +859,16 @@ export function usePoseTracking({
     ruleState,
     repetitionMetrics,
     lastTemporalResult,
+    onnxQualityState,
+    resetOnnxQualitySequence,
+    activeProtocol,
+    sessionState,
+    latestAnalysis,
+    latestGuidance,
+    discomfortBanner,
+    reportDiscomfort,
+    markSessionCompleted,
+    buildSessionAssessmentReport,
     lockedPersonId,
     trackedPeople,
     focusStatus,
