@@ -67,6 +67,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     ruleState,
     repetitionMetrics,
     onnxQualityState,
+    rehab246State,
     activeProtocol,
     sessionState,
     latestAnalysis,
@@ -408,6 +409,9 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
               {strings.liveTracking.ofLabel} {totalSets} •{' '}
               {strings.liveTracking.targetPrefix} {targetRangeDeg}° (
               {ruleState.lastMeasuredAngleDeg}°)
+              {rehab246State.isSupportedExercise && rehab246State.paperExerciseCode
+                ? ` • REHAB24-6 ${rehab246State.paperExerciseCode}`
+                : ''}
             </Text>
           </View>
 
@@ -473,9 +477,70 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </View>
         </View>
 
-        {/* On-Device MobiPhysio ONNX Quality Regression Score Pill (Non-Diagnostic Research Model) */}
+        {/* On-Device AI Quality / Correctness Pill (MobiPhysio 5-Ex ONNX OR REHAB24-6 3-Ex Biomechanical Model) */}
         <View style={styles.aiQualityRow}>
-          {!onnxQualityState.isSupportedExercise ? (
+          {rehab246State.isSupportedExercise ? (
+            rehab246State.status === 'error' &&
+            rehab246State.correctnessProbability === null ? (
+              <View
+                testID="rehab246-quality-error"
+                style={[styles.aiQualityPill, styles.aiQualityErrorPill]}>
+                <Text style={[styles.aiQualityErrorText, isUr && styles.textRight]}>
+                  {strings.liveTracking.aiErrorPrefix}
+                  {rehab246State.errorMessage
+                    ? `: ${rehab246State.errorMessage}`
+                    : ''}
+                </Text>
+              </View>
+            ) : rehab246State.correctnessProbability !== null &&
+              rehab246State.prediction !== null ? (
+              <View
+                testID="rehab246-quality-score"
+                style={[
+                  styles.aiQualityPill,
+                  rehab246State.prediction === 'correct'
+                    ? styles.rehab246CorrectPill
+                    : styles.rehab246IncorrectPill,
+                ]}>
+                <View style={styles.aiQualityHeaderRow}>
+                  <Text style={styles.rehab246BadgeLabel}>
+                    {strings.liveTracking.rehab246Label} {rehab246State.paperExerciseCode}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.rehab246VerdictText,
+                      rehab246State.prediction === 'correct'
+                        ? styles.rehab246CorrectText
+                        : styles.rehab246IncorrectText,
+                    ]}>
+                    {rehab246State.prediction === 'correct'
+                      ? strings.liveTracking.rehab246Correct
+                      : strings.liveTracking.rehab246Incorrect}
+                  </Text>
+                  <Text style={styles.aiQualityScoreValue}>
+                    {rehab246State.correctnessPercent !== null
+                      ? `${rehab246State.correctnessPercent.toFixed(0)}%`
+                      : `${(rehab246State.correctnessProbability * 100).toFixed(0)}%`}
+                  </Text>
+                </View>
+                <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                  {`${strings.liveTracking.aiResearchNote}${
+                    rehab246State.lastLatencyMs !== null
+                      ? ` • ${rehab246State.lastLatencyMs} ms`
+                      : ''
+                  }`}
+                </Text>
+              </View>
+            ) : (
+              <View
+                testID="rehab246-quality-loading"
+                style={[styles.aiQualityPill, styles.aiQualityLoadingPill]}>
+                <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                  {`${strings.liveTracking.rehab246Label} ${rehab246State.paperExerciseCode ?? ''} • ${strings.liveTracking.rehab246BufferingPrefix}: ${rehab246State.bufferedFrames}/${rehab246State.minRequiredFrames}`}
+                </Text>
+              </View>
+            )
+          ) : !onnxQualityState.isSupportedExercise ? (
             <View
               testID="onnx-quality-unsupported"
               style={[styles.aiQualityPill, styles.aiQualityUnsupportedPill]}>
@@ -530,6 +595,24 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
             </View>
           )}
         </View>
+
+        {/* Live Biomechanical Joint Angles Strip (REHAB24-6 Ex4/Ex5/Ex6 & Supported Exercises) */}
+        {latestAnalysis?.isReliable &&
+        latestAnalysis.displayAngles &&
+        latestAnalysis.displayAngles.length > 0 ? (
+          <View testID="live-angles-strip" style={styles.anglesStripRow}>
+            {latestAnalysis.displayAngles.map(angleMetric => (
+              <View key={angleMetric.key} style={styles.angleChip}>
+                <Text style={styles.angleChipLabel}>
+                  {isUr ? angleMetric.labelUr : angleMetric.labelEn}
+                </Text>
+                <Text style={styles.angleChipValue}>
+                  {Math.round(angleMetric.valueDeg)}°
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         {/* Session State, Movement Phase & Protocol Governance Strip */}
         <View style={styles.sessionMetaRow}>
@@ -950,6 +1033,60 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     textAlign: 'center',
+  },
+  rehab246CorrectPill: {
+    borderColor: 'rgba(16, 185, 129, 0.65)',
+    backgroundColor: 'rgba(6, 78, 59, 0.85)',
+  },
+  rehab246IncorrectPill: {
+    borderColor: 'rgba(245, 158, 11, 0.7)',
+    backgroundColor: 'rgba(120, 53, 15, 0.85)',
+  },
+  rehab246BadgeLabel: {
+    color: '#A7F3D0',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  rehab246VerdictText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  rehab246CorrectText: {
+    color: '#34D399',
+  },
+  rehab246IncorrectText: {
+    color: '#FBBF24',
+  },
+  anglesStripRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    marginTop: 5,
+    zIndex: 20,
+  },
+  angleChip: {
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+    alignItems: 'center',
+    minWidth: 58,
+  },
+  angleChipLabel: {
+    color: 'rgba(226, 232, 240, 0.8)',
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  angleChipValue: {
+    color: '#38BDF8',
+    fontSize: 13,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   sessionMetaRow: {
     flexDirection: 'row',

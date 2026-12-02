@@ -1,5 +1,16 @@
 import { Joint17Name } from '../../types';
 import { MobiPhysioExerciseKey } from '../../services/ai/mobiphysioModelConfig';
+import {
+  Rehab246ExerciseKey,
+  Rehab246PaperAnnotation,
+  Rehab246PaperExerciseCode,
+} from '../../services/ai/rehab246ModelConfig';
+
+export type SupportedProtocolExerciseKey =
+  | MobiPhysioExerciseKey
+  | Rehab246ExerciseKey;
+
+export type ProtocolDatasetSource = 'MobiPhysio' | 'REHAB24-6';
 
 export type ProtocolApprovalStatus =
   | 'pending'
@@ -36,7 +47,17 @@ export type ProtocolMeasurementKey =
   | 'trunk_inclination_deg'
   | 'left_right_asymmetry_deg'
   | 'angular_velocity_deg_per_sec'
-  | 'movement_smoothness';
+  | 'movement_smoothness'
+  // REHAB24-6 biomechanical measurements (Ex4 Leg Abduction, Ex5 Forward Lunge, Ex6 Squat)
+  | 'leg_abduction_angle_deg'
+  | 'pelvic_tilt_deg'
+  | 'inter_leg_angle_deg'
+  | 'squat_depth_knee_angle_deg'
+  | 'knee_valgus_offset_norm'
+  | 'front_knee_angle_deg'
+  | 'back_knee_angle_deg'
+  | 'stride_length_norm'
+  | 'knee_over_toe_offset_norm';
 
 export interface ProtocolMovementPhaseDefinition {
   phase_id: string;
@@ -78,7 +99,8 @@ export interface ProtocolMovementParameters {
 export interface ExerciseProtocolRule {
   rule_id: string;
   exercise_id: number;
-  onnx_exercise_id: 0 | 1 | 2 | 3 | 4;
+  onnx_exercise_id: 0 | 1 | 2 | 3 | 4 | null;
+  rehab246_paper_code?: Rehab246PaperExerciseCode;
   name: string;
   condition_description: string;
   required_measurement: ProtocolMeasurementKey;
@@ -107,8 +129,11 @@ export interface ExerciseProtocolRule {
 export interface ExerciseProtocol {
   protocol_id: string;
   exercise_id: number;
-  onnx_exercise_id: 0 | 1 | 2 | 3 | 4;
-  exercise_key: MobiPhysioExerciseKey;
+  onnx_exercise_id: 0 | 1 | 2 | 3 | 4 | null;
+  dataset_source?: ProtocolDatasetSource;
+  rehab246_paper_code?: Rehab246PaperExerciseCode;
+  paper_annotation?: Rehab246PaperAnnotation;
+  exercise_key: SupportedProtocolExerciseKey;
   exercise_name_en: string;
   exercise_name_ur: string;
   therapist_approved_purpose_en: string | null;

@@ -11,15 +11,21 @@ import {
   calculateTrunkLeanDeg,
 } from '../../utils/geometry';
 import {
+  forwardLungeProtocol,
   hipFlexionProtocol,
+  legAbductionProtocol,
   lumbarFlexionProtocol,
   shoulderCircumductionProtocol,
   shoulderExternalRotationProtocol,
+  squatProtocol,
 } from '../../data/exerciseProtocols';
+import { analyzeForwardLungeFrame } from '../exerciseAnalysis/forwardLungeAnalyzer';
 import { analyzeHipFlexionFrame } from '../exerciseAnalysis/hipFlexionAnalyzer';
+import { analyzeLegAbductionFrame } from '../exerciseAnalysis/legAbductionAnalyzer';
 import { analyzeLumbarFlexionFrame } from '../exerciseAnalysis/lumbarFlexionAnalyzer';
 import { analyzeShoulderCircumductionFrame } from '../exerciseAnalysis/shoulderCircumductionAnalyzer';
 import { analyzeShoulderExternalRotationFrame } from '../exerciseAnalysis/shoulderExternalRotationAnalyzer';
+import { analyzeSquatFrame } from '../exerciseAnalysis/squatAnalyzer';
 import { evaluateShoulderAbductionFrame } from './shoulderAbductionEvaluator';
 
 export interface RuleEngineState {
@@ -264,6 +270,8 @@ export function processFrameWithRuleEngine(
   let detectedActiveSide: 'left' | 'right' | 'bilateral' = prevState.activeSide || 'left';
   let customPeakRatio: number | null = null;
   let customStartRatio: number | null = null;
+  let customMinStartDeg: number | null = null;
+  let customMinPeakDeg: number | null = null;
 
   // =========================================================================
   // EXERCISE-SPECIFIC EVALUATION
@@ -348,6 +356,303 @@ export function processFrameWithRuleEngine(
     detectedActiveSide = 'bilateral';
     customStartRatio = 0.22;
     customPeakRatio = 0.55;
+  } else if (exercise.exercise_id === 6) {
+    // =========================================================================
+    // REHAB24-6 Ex4: LEG ABDUCTION (Standing Hip Abduction)
+    // Paper: "Sideway raising of the straightened leg" (unilateral leg choice)
+    // =========================================================================
+    const analysis = analyzeLegAbductionFrame(frame, {
+      protocol: legAbductionProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required leg joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'ٹانگ کے اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+        },
+        completedRepetition: null,
+      };
+    }
+
+    measuredExcursionDeg = analysis.primaryAngleDeg;
+    rawAngleDeg = analysis.primaryAngleDeg;
+    detectedActiveSide = analysis.activeSide === 'right' ? 'right' : 'left';
+    customStartRatio = 0.25;
+    customPeakRatio = 0.65;
+    customMinStartDeg = 12;
+    customMinPeakDeg = 24;
+
+    const liftingKneeDeg = analysis.measurements.knee_flexion_angle_deg ?? 180;
+    const trunkLeanDeg = analysis.trunkInclinationDeg ?? 0;
+    const pelvicTiltDeg = analysis.measurements.pelvic_tilt_deg ?? 0;
+    const activeLegSide = detectedActiveSide;
+
+    // Ex4 Mistake 1: Lifting knee bent instead of straightened leg
+    if (measuredExcursionDeg >= 12 && liftingKneeDeg < 155) {
+      detectedFrameViolations.push({
+        code: 'KNEE_BENT_INWARD',
+        title_en:
+          activeLegSide === 'right'
+            ? 'Right knee bent during abduction'
+            : 'Left knee bent during abduction',
+        title_ur:
+          activeLegSide === 'right'
+            ? 'ٹانگ اٹھاتے وقت دایاں گھٹنا مڑا ہوا'
+            : 'ٹانگ اٹھاتے وقت بایاں گھٹنا مڑا ہوا',
+        cue_en: 'Keep your lifting knee straight as you raise your leg sideways.',
+        cue_ur: 'ٹانگ سائیڈ میں اٹھاتے ہوئے اپنا گھٹنا بالکل سیدھا رکھیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: liftingKneeDeg,
+        target_angle_deg: 175,
+        affectedJoints: [
+          `${activeLegSide}_hip`,
+          `${activeLegSide}_knee`,
+          `${activeLegSide}_ankle`,
+        ],
+        affectedBones: [
+          [`${activeLegSide}_hip`, `${activeLegSide}_knee`],
+          [`${activeLegSide}_knee`, `${activeLegSide}_ankle`],
+        ],
+      });
+    }
+
+    // Ex4 Mistake 2: Unwanted lateral torso tilt
+    if (measuredExcursionDeg >= 12 && trunkLeanDeg > 14) {
+      const dir = String(analysis.compensationIndicators.trunkLeanDirection ?? 'side');
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: `Trunk leaned ${dir}`,
+        title_ur: `دھڑ ${dir === 'right' ? 'دائیں' : 'بائیں'} طرف جھک گیا`,
+        cue_en: 'Keep your torso upright; avoid leaning away from the lifting leg.',
+        cue_ur: 'دھڑ سیدھا رکھیں؛ ٹانگ اٹھاتے وقت مخالف طرف مت جھکیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: trunkLeanDeg,
+        target_angle_deg: 0,
+        affectedJoints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_shoulder', 'right_shoulder'],
+          ['left_shoulder', 'left_hip'],
+          ['right_shoulder', 'right_hip'],
+          ['left_hip', 'right_hip'],
+        ],
+      });
+    }
+
+    // Ex4 Mistake 3: Pelvic tilt / hip hiking
+    if (measuredExcursionDeg >= 12 && pelvicTiltDeg > 14) {
+      detectedFrameViolations.push({
+        code: 'PELVIC_TILT',
+        title_en: 'Pelvis tilted during leg lift',
+        title_ur: 'ٹانگ اٹھاتے وقت کولہوں کا توازن بگڑ گیا',
+        cue_en: 'Keep your pelvis level; do not hike your hip upward.',
+        cue_ur: 'کولہوں کو برابر رکھیں؛ کولہے کو اوپر کی طرف مت کھینچیں۔',
+        severity: 'Mild',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: pelvicTiltDeg,
+        target_angle_deg: 0,
+        affectedJoints: ['left_hip', 'right_hip'],
+        affectedBones: [['left_hip', 'right_hip']],
+      });
+    }
+  } else if (exercise.exercise_id === 7) {
+    // =========================================================================
+    // REHAB24-6 Ex6: SQUAT
+    // Paper: "Lowering the body by flexing hips and knees while keeping torso upright"
+    // =========================================================================
+    const analysis = analyzeSquatFrame(frame, {
+      protocol: squatProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required lower-body joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'نچلے جسم کے اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+        },
+        completedRepetition: null,
+      };
+    }
+
+    measuredExcursionDeg = analysis.primaryAngleDeg; // squat knee flexion excursion (0° standing -> 90° parallel)
+    rawAngleDeg = analysis.measurements.knee_flexion_angle_deg ?? 180;
+    detectedActiveSide = 'bilateral';
+    customStartRatio = 0.22;
+    customPeakRatio = 0.65;
+    customMinStartDeg = 18;
+    customMinPeakDeg = 45;
+
+    const trunkInclinationDeg = analysis.trunkInclinationDeg ?? 0;
+    const kneeValgusOffsetNorm = analysis.measurements.knee_valgus_offset_norm ?? 0;
+    const kneeAsymDeg = analysis.leftRightAsymmetryDeg ?? 0;
+
+    // Ex6 Mistake 1: Excessive forward torso lean
+    if (measuredExcursionDeg >= 20 && trunkInclinationDeg > 35) {
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Excessive forward trunk lean',
+        title_ur: 'دھڑ ضرورت سے زیادہ آگے جھک گیا',
+        cue_en: 'Keep your chest upright; avoid leaning too far forward during the squat.',
+        cue_ur: 'سینہ اوپر رکھیں؛ اسکواٹ کے دوران زیادہ آگے مت جھکیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: trunkInclinationDeg,
+        target_angle_deg: 20,
+        affectedJoints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_shoulder', 'left_hip'],
+          ['right_shoulder', 'right_hip'],
+          ['left_shoulder', 'right_shoulder'],
+        ],
+      });
+    }
+
+    // Ex6 Mistake 2: Inward knee collapse (medial knee valgus)
+    if (measuredExcursionDeg >= 20 && kneeValgusOffsetNorm > 0.22) {
+      detectedFrameViolations.push({
+        code: 'KNEE_VALGUS',
+        title_en: 'Knees caving inward (valgus)',
+        title_ur: 'گھٹنے اندر کی طرف جھک رہے ہیں',
+        cue_en: 'Keep your knees aligned over your toes; do not let them collapse inward.',
+        cue_ur: 'گھٹنوں کو پنجوں کی سیدھ میں رکھیں، اندر کی طرف جھکنے مت دیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: Math.round(kneeValgusOffsetNorm * 100),
+        target_angle_deg: 0,
+        affectedJoints: [
+          'left_hip',
+          'left_knee',
+          'left_ankle',
+          'right_hip',
+          'right_knee',
+          'right_ankle',
+        ],
+        affectedBones: [
+          ['left_hip', 'left_knee'],
+          ['left_knee', 'left_ankle'],
+          ['right_hip', 'right_knee'],
+          ['right_knee', 'right_ankle'],
+        ],
+      });
+    }
+
+    // Ex6 Mistake 3: Left-right knee flexion asymmetry
+    if (measuredExcursionDeg >= 25 && kneeAsymDeg > 20) {
+      detectedFrameViolations.push({
+        code: 'KNEE_ASYMMETRY',
+        title_en: 'Uneven weight shift between legs',
+        title_ur: 'دونوں ٹانگوں پر وزن غیر مساوی ہے',
+        cue_en: 'Distribute your weight evenly between both legs.',
+        cue_ur: 'دونوں ٹانگوں پر وزن برابر رکھیں۔',
+        severity: 'Mild',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: kneeAsymDeg,
+        target_angle_deg: 0,
+        affectedJoints: ['left_knee', 'right_knee', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_hip', 'left_knee'],
+          ['right_hip', 'right_knee'],
+        ],
+      });
+    }
+  } else if (exercise.exercise_id === 9) {
+    // =========================================================================
+    // REHAB24-6 Ex5: FORWARD LUNGE
+    // Paper: "Pushing a knee of the back leg down while keeping a right angle (90°) on the front knee"
+    // =========================================================================
+    const analysis = analyzeForwardLungeFrame(frame, {
+      protocol: forwardLungeProtocol,
+    });
+    if (!analysis.isReliable || analysis.primaryAngleDeg === null) {
+      return {
+        state: {
+          ...prevState,
+          isPausedByQualityGate: true,
+          activeCueEn: 'Required lunge joints temporarily occluded — pausing assessment.',
+          activeCueUr: 'لنج کے اہم جوڑ واضح نہیں ہیں — تشخیص عارضی طور پر روک دی گئی ہے۔',
+          activeViolations: [],
+        },
+        completedRepetition: null,
+      };
+    }
+
+    measuredExcursionDeg = analysis.primaryAngleDeg; // front knee flexion excursion (0° standing -> 90° right angle)
+    rawAngleDeg = analysis.measurements.front_knee_angle_deg ?? 180;
+    detectedActiveSide = analysis.activeSide === 'right' ? 'right' : 'left';
+    customStartRatio = 0.22;
+    customPeakRatio = 0.62;
+    customMinStartDeg = 18;
+    customMinPeakDeg = 45;
+
+    const frontSide = detectedActiveSide;
+    const trunkInclinationDeg = analysis.trunkInclinationDeg ?? 0;
+    const kneeOverToeNorm = analysis.measurements.knee_over_toe_offset_norm ?? 0;
+
+    // Ex5 Mistake 1: Excessive forward torso lean
+    if (measuredExcursionDeg >= 20 && trunkInclinationDeg > 25) {
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Excessive forward trunk lean',
+        title_ur: 'دھڑ آگے کی طرف زیادہ جھک گیا',
+        cue_en: 'Keep your torso tall and upright; avoid pitching forward over your front knee.',
+        cue_ur: 'دھڑ سیدھا رکھیں؛ سامنے والے گھٹنے کے اوپر مت جھکیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: trunkInclinationDeg,
+        target_angle_deg: 10,
+        affectedJoints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_shoulder', 'left_hip'],
+          ['right_shoulder', 'right_hip'],
+        ],
+      });
+    }
+
+    // Ex5 Mistake 2: Front knee pushing excessively past ankle/toes
+    if (measuredExcursionDeg >= 25 && kneeOverToeNorm > 0.32) {
+      detectedFrameViolations.push({
+        code: 'KNEE_PAST_TOES',
+        title_en: 'Front knee shifted past toes',
+        title_ur: 'سامنے والا گھٹنا پنجوں سے آگے نکل گیا',
+        cue_en: 'Keep your front knee stacked at a 90° angle above your ankle.',
+        cue_ur: 'سامنے والے گھٹنے کو ٹخنے کے اوپر تقریباً 90 درجے پر رکھیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: rawAngleDeg,
+        target_angle_deg: 90,
+        affectedJoints: [
+          `${frontSide}_hip`,
+          `${frontSide}_knee`,
+          `${frontSide}_ankle`,
+        ],
+        affectedBones: [
+          [`${frontSide}_hip`, `${frontSide}_knee`],
+          [`${frontSide}_knee`, `${frontSide}_ankle`],
+        ],
+      });
+    }
   } else {
     // General / Leg / Trunk exercise evaluation
     const [jointAName, vertexBName, jointCName] = exercise.primary_angle_joints;
@@ -464,16 +769,19 @@ export function processFrameWithRuleEngine(
   // Finite State Machine Thresholds with Hysteresis
   // Start threshold requires intentional movement (>= 25% of target or min 18°, or analyzer-specific ratio)
   const startThreshold = Math.max(
-    customStartRatio !== null ? 15 : 18,
+    customMinStartDeg ?? (customStartRatio !== null ? 15 : 18),
     Math.round(targetDeg * (customStartRatio ?? 0.25)),
   );
-  // Peak threshold requires reaching prescribed target ratio (78% default; analyzer-calibrated for MobiPhysio exercises)
+  // Peak threshold requires reaching prescribed target ratio (78% default; analyzer-calibrated for MobiPhysio & REHAB24-6)
   const peakThreshold = Math.max(
-    25,
+    customMinPeakDeg ?? 25,
     Math.round(targetDeg * (customPeakRatio ?? 0.78)),
   );
-  // Rest return threshold requires returning within 22° of baseline rest
-  const restReturnThreshold = Math.min(22, Math.max(10, Math.round(targetDeg * 0.22)));
+  // Rest return threshold requires returning within 22° of baseline rest (lower for 45° Leg Abduction)
+  const restReturnThreshold = Math.min(
+    22,
+    Math.max(8, Math.round(targetDeg * 0.22)),
+  );
 
   let nextPhase: MovementPhase = prevState.phase;
   let nextAttemptState = prevState.attemptState || 'IDLE';
@@ -499,32 +807,84 @@ export function processFrameWithRuleEngine(
     } else if (measuredExcursionDeg <= restReturnThreshold) {
       // Returned to rest without reaching peak threshold (Incomplete ROM)
       if (peakAngle >= startThreshold) {
+        const isLowerLimbExercise =
+          exercise.exercise_id === 5 ||
+          exercise.exercise_id === 6 ||
+          exercise.exercise_id === 7 ||
+          exercise.exercise_id === 8 ||
+          exercise.exercise_id === 9;
+        const incompleteJoints: Array<keyof NormalizedPoseFrame['joints']> =
+          isLowerLimbExercise
+            ? detectedActiveSide === 'right'
+              ? ['right_hip', 'right_knee', 'right_ankle']
+              : detectedActiveSide === 'bilateral'
+                ? ['left_hip', 'left_knee', 'right_hip', 'right_knee']
+                : ['left_hip', 'left_knee', 'left_ankle']
+            : detectedActiveSide === 'right'
+              ? ['right_shoulder', 'right_elbow', 'right_wrist']
+              : ['left_shoulder', 'left_elbow', 'left_wrist'];
+        const incompleteBones: Array<
+          [keyof NormalizedPoseFrame['joints'], keyof NormalizedPoseFrame['joints']]
+        > = isLowerLimbExercise
+          ? detectedActiveSide === 'right'
+            ? [
+                ['right_hip', 'right_knee'],
+                ['right_knee', 'right_ankle'],
+              ]
+            : detectedActiveSide === 'bilateral'
+              ? [
+                  ['left_hip', 'left_knee'],
+                  ['right_hip', 'right_knee'],
+                ]
+              : [
+                  ['left_hip', 'left_knee'],
+                  ['left_knee', 'left_ankle'],
+                ]
+          : detectedActiveSide === 'right'
+            ? [
+                ['right_shoulder', 'right_elbow'],
+                ['right_elbow', 'right_wrist'],
+              ]
+            : [
+                ['left_shoulder', 'left_elbow'],
+                ['left_elbow', 'left_wrist'],
+              ];
+
+        const incompleteCueEn =
+          exercise.exercise_id === 1
+            ? 'Raise your arm slightly higher toward shoulder height.'
+            : exercise.exercise_id === 6
+              ? 'Raise your straightened leg slightly further out to the side.'
+              : exercise.exercise_id === 7
+                ? 'Lower slightly deeper into the squat if comfortable.'
+                : exercise.exercise_id === 9
+                  ? 'Lower your back knee slightly deeper toward a 90° front-knee bend.'
+                  : 'Move a little further toward your prescribed target range.';
+        const incompleteCueUr =
+          exercise.exercise_id === 1
+            ? 'اپنا بازو تھوڑا اور اوپر کندھے کی اونچائی تک اٹھائیں۔'
+            : exercise.exercise_id === 6
+              ? 'سیدھی ٹانگ کو تھوڑا اور سائیڈ میں اوپر اٹھائیں۔'
+              : exercise.exercise_id === 7
+                ? 'اگر گھٹنوں میں آسانی ہو تو تھوڑا اور نیچے بیٹھیں۔'
+                : exercise.exercise_id === 9
+                  ? 'سامنے والے گھٹنے کو 90 درجے کی طرف لاتے ہوئے تھوڑا اور نیچے جھکیں۔'
+                  : 'مقررہ ہدف تک تھوڑا اور حرکت کریں۔';
+
         const incompleteViolation: MovementRuleViolation = {
           code: 'INCOMPLETE_ROM',
           title_en: 'Incomplete range of motion',
           title_ur: 'حرکت کی نامکمل حد',
-          cue_en:
-            exercise.exercise_id === 1
-              ? 'Raise your arm slightly higher toward shoulder height.'
-              : 'Move a little further toward your prescribed target range.',
-          cue_ur:
-            exercise.exercise_id === 1
-              ? 'اپنا بازو تھوڑا اور اوپر کندھے کی اونچائی تک اٹھائیں۔'
-              : 'مقررہ ہدف تک تھوڑا اور حرکت کریں۔',
+          cue_en: incompleteCueEn,
+          cue_ur: incompleteCueUr,
           severity: 'Needs focus',
           set_no: prevState.currentSet,
           rep_no: nextAttemptRepNo,
           timestamp_ms: frame.timestampMs,
           measured_angle_deg: peakAngle,
           target_angle_deg: targetDeg,
-          affectedJoints:
-            detectedActiveSide === 'right'
-              ? ['right_shoulder', 'right_elbow', 'right_wrist']
-              : ['left_shoulder', 'left_elbow', 'left_wrist'],
-          affectedBones:
-            detectedActiveSide === 'right'
-              ? [['right_shoulder', 'right_elbow'], ['right_elbow', 'right_wrist']]
-              : [['left_shoulder', 'left_elbow'], ['left_elbow', 'left_wrist']],
+          affectedJoints: incompleteJoints,
+          affectedBones: incompleteBones,
         };
 
         if (!updatedRepViolations.some(v => v.code === 'INCOMPLETE_ROM')) {
@@ -638,6 +998,15 @@ export function processFrameWithRuleEngine(
     if (exercise.exercise_id === 1) {
       activeCueEn = `Raise smoothly toward shoulder height (${measuredExcursionDeg}° / ${targetDeg}°).`;
       activeCueUr = `کندھے کی اونچائی تک آہستہ بازو اٹھائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
+    } else if (exercise.exercise_id === 6) {
+      activeCueEn = `Lift your straight leg smoothly out to the side (${measuredExcursionDeg}° / ${targetDeg}°).`;
+      activeCueUr = `سیدھی ٹانگ کو آہستہ سائیڈ میں اٹھائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
+    } else if (exercise.exercise_id === 7) {
+      activeCueEn = `Lower smoothly into your squat (${measuredExcursionDeg}° / ${targetDeg}°).`;
+      activeCueUr = `آہستہ سے اسکواٹ میں نیچے بیٹھیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
+    } else if (exercise.exercise_id === 9) {
+      activeCueEn = `Lower your back knee with front knee near 90° (${measuredExcursionDeg}° / ${targetDeg}°).`;
+      activeCueUr = `سامنے کا گھٹنا 90 درجے پر رکھتے ہوئے نیچے جائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
     } else {
       activeCueEn = `Move steadily toward your ${targetDeg}° target (${measuredExcursionDeg}°).`;
       activeCueUr = `اپنے ${targetDeg}° ہدف کی طرف حرکت جاری رکھیں (${measuredExcursionDeg}°)۔`;
@@ -646,8 +1015,16 @@ export function processFrameWithRuleEngine(
     activeCueEn = 'Target reached — hold briefly and return slowly.';
     activeCueUr = 'ہدف مکمل ہوا — تھوڑا رکیں اور آہستہ واپس آئیں۔';
   } else if (nextPhase === 'ECCENTRIC') {
-    activeCueEn = 'Control your arm while returning to the starting position.';
-    activeCueUr = 'واپس آتے وقت بازو پر قابو رکھیں۔';
+    if (exercise.exercise_id === 6) {
+      activeCueEn = 'Lower your leg slowly back to the starting stance.';
+      activeCueUr = 'ٹانگ کو آہستہ سے واپس ابتدائی پوزیشن پر لائیں۔';
+    } else if (exercise.exercise_id === 7 || exercise.exercise_id === 9) {
+      activeCueEn = 'Push smoothly back up to a balanced upright stance.';
+      activeCueUr = 'توازن کے ساتھ آہستہ واپس سیدھے کھڑے ہو جائیں۔';
+    } else {
+      activeCueEn = 'Control your movement while returning to the starting position.';
+      activeCueUr = 'ابتدائی پوزیشن پر واپس آتے وقت حرکت پر قابو رکھیں۔';
+    }
   }
 
   return {
