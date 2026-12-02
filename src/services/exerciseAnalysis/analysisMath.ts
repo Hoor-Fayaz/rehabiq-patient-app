@@ -118,6 +118,7 @@ export function buildUnreliableAnalysisResult(
   return {
     exerciseId: protocol.exercise_id,
     onnxExerciseId: protocol.onnx_exercise_id,
+    rehab246PaperCode: protocol.rehab246_paper_code ?? null,
     protocolVersion: protocol.protocol_version,
     timestampMs,
     trackingStatus: reliability.trackingStatus,

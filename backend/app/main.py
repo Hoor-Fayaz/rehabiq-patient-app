@@ -100,6 +100,7 @@ from .speech_service import (
 )
 from .coach_assistant import generate_coach_response
 from .migrations import upgrade_mobiphysio_schema
+from .rehab246_service import rehab246_backend_service
 from .security import hash_password, verify_password, needs_rehash
 
 DATABASE_URL = os.getenv(
@@ -3109,4 +3110,41 @@ def post_therapist_session_feedback(
         "therapist_feedback": session_row.therapist_feedback,
         "status": "saved",
     }
+
+
+# ==============================================================================
+# SECTION: REHAB24-6 BIOMECHANICAL CORRECTNESS MODEL ENDPOINTS (Ex4, Ex5, Ex6)
+# ==============================================================================
+
+
+@app.get("/api/v1/ai/rehab246/manifest")
+def get_rehab246_manifest():
+    """Returns REHAB24-6 deployment manifest, LOPO metrics, and original paper annotations."""
+    return rehab246_backend_service.get_manifest_with_annotations()
+
+
+@app.post("/api/v1/ai/rehab246/predict")
+async def predict_rehab246_sequence(request: Request):
+    """
+    Runs REHAB24-6 biomechanical correctness scoring on a segmented (144, 68)
+    hip-centered COCO-17 pose sequence + (144,) valid frame mask.
+    """
+    payload = await request.json()
+    exercise = payload.get("exercise")
+    pose_seq = payload.get("pose_seq")
+    valid_mask = payload.get("valid_mask")
+    backend = payload.get("backend", "json")
+    try:
+        return rehab246_backend_service.predict(
+            exercise=exercise,
+            pose_seq=pose_seq,
+            valid_mask=valid_mask,
+            backend=backend,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
 

@@ -2,7 +2,16 @@ import {
   ExerciseProtocol,
   ProtocolMeasurementKey,
 } from '../../data/exerciseProtocols/types';
+import { Rehab246PaperExerciseCode } from '../ai/rehab246ModelConfig';
 import { Joint17Name, NormalizedPoseFrame } from '../../types';
+
+export interface LiveDisplayAngleMetric {
+  key: string;
+  labelEn: string;
+  labelUr: string;
+  valueDeg: number;
+  targetDeg?: number;
+}
 
 export type AnalysisTrackingStatus =
   | 'sufficient'
@@ -29,7 +38,8 @@ export interface MovementAnalysisContext {
 
 export interface MovementAnalysisResult {
   exerciseId: number;
-  onnxExerciseId: 0 | 1 | 2 | 3 | 4;
+  onnxExerciseId: 0 | 1 | 2 | 3 | 4 | null;
+  rehab246PaperCode?: Rehab246PaperExerciseCode | null;
   protocolVersion: string;
   timestampMs: number;
   trackingStatus: AnalysisTrackingStatus;
@@ -46,6 +56,8 @@ export interface MovementAnalysisResult {
   movementSmoothness: number | null;
   trunkInclinationDeg: number | null;
   leftRightAsymmetryDeg: number | null;
+  /** Structured live angles for direct display in the patient tracking HUD. */
+  displayAngles?: LiveDisplayAngleMetric[];
   /** Keyed measurements consumed by therapist-approved protocol rules. */
   measurements: Partial<Record<ProtocolMeasurementKey, number>>;
   compensationIndicators: Record<string, number | boolean | string>;

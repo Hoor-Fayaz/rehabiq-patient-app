@@ -835,15 +835,15 @@ describe('RehabIQ MobiPhysio Quality Regressor ONNX Integration', () => {
       await mockService.dispose();
     });
 
-    it('renders unsupported model state cleanly on LiveExerciseTrackingScreen for non-MobiPhysio exercise (Squat)', async () => {
-      const squat = makeExerciseWithAssignment(7); // App ID 7 = Squat (unsupported by 5-exercise model)
+    it('renders unsupported model state cleanly on LiveExerciseTrackingScreen for non-MobiPhysio / non-REHAB24-6 exercise (Seated Knee Flexion/Extension)', async () => {
+      const seatedKnee = makeExerciseWithAssignment(8); // App ID 8 = Seated Knee (rule-based only)
       let renderer!: TestRenderer.ReactTestRenderer;
 
       await act(async () => {
         renderer = TestRenderer.create(
           <AppProvider initialLanguage="en">
             <LiveExerciseTrackingScreen
-              exercise={squat}
+              exercise={seatedKnee}
               onCompleteSession={jest.fn()}
             />
           </AppProvider>,

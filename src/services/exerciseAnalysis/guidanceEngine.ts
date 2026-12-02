@@ -12,7 +12,7 @@ export interface ApprovedRuleViolationEvent {
   ruleId: string;
   ruleName: string;
   exerciseId: number;
-  onnxExerciseId: 0 | 1 | 2 | 3 | 4;
+  onnxExerciseId: 0 | 1 | 2 | 3 | 4 | null;
   protocolVersion: string;
   approvingTherapistId: string;
   measurementKey: string;

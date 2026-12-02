@@ -3,6 +3,9 @@ import { lumbarFlexionProtocol } from './lumbarFlexionProtocol';
 import { shoulderAbductionProtocol } from './shoulderAbductionProtocol';
 import { shoulderCircumductionProtocol } from './shoulderCircumductionProtocol';
 import { shoulderExternalRotationProtocol } from './shoulderExternalRotationProtocol';
+import { legAbductionProtocol } from './legAbductionProtocol';
+import { squatProtocol } from './squatProtocol';
+import { forwardLungeProtocol } from './forwardLungeProtocol';
 import {
   ExerciseProtocol,
   ExerciseProtocolRule,
@@ -16,6 +19,9 @@ export {
   shoulderAbductionProtocol,
   shoulderCircumductionProtocol,
   shoulderExternalRotationProtocol,
+  legAbductionProtocol,
+  squatProtocol,
+  forwardLungeProtocol,
 };
 
 export const MOBIPHYSIO_EXERCISE_PROTOCOLS: readonly ExerciseProtocol[] = [
@@ -24,6 +30,17 @@ export const MOBIPHYSIO_EXERCISE_PROTOCOLS: readonly ExerciseProtocol[] = [
   shoulderAbductionProtocol,
   shoulderCircumductionProtocol,
   shoulderExternalRotationProtocol,
+];
+
+export const REHAB246_EXERCISE_PROTOCOLS: readonly ExerciseProtocol[] = [
+  legAbductionProtocol,
+  squatProtocol,
+  forwardLungeProtocol,
+];
+
+export const ALL_SUPPORTED_EXERCISE_PROTOCOLS: readonly ExerciseProtocol[] = [
+  ...MOBIPHYSIO_EXERCISE_PROTOCOLS,
+  ...REHAB246_EXERCISE_PROTOCOLS,
 ];
 
 export const MOBIPHYSIO_PROTOCOLS_BY_APP_ID: Readonly<
@@ -36,6 +53,21 @@ export const MOBIPHYSIO_PROTOCOLS_BY_APP_ID: Readonly<
   2: shoulderExternalRotationProtocol, // Shoulder External Rotation (ONNX ID 4)
 };
 
+export const REHAB246_PROTOCOLS_BY_APP_ID: Readonly<
+  Record<number, ExerciseProtocol>
+> = {
+  6: legAbductionProtocol, // Leg Abduction (REHAB24-6 Ex4)
+  7: squatProtocol, // Squat (REHAB24-6 Ex6)
+  9: forwardLungeProtocol, // Forward Lunge (REHAB24-6 Ex5)
+};
+
+export const ALL_PROTOCOLS_BY_APP_ID: Readonly<
+  Record<number, ExerciseProtocol>
+> = {
+  ...MOBIPHYSIO_PROTOCOLS_BY_APP_ID,
+  ...REHAB246_PROTOCOLS_BY_APP_ID,
+};
+
 export const MOBIPHYSIO_PROTOCOLS_BY_ONNX_ID: Readonly<
   Record<number, ExerciseProtocol>
 > = {
@@ -46,7 +78,50 @@ export const MOBIPHYSIO_PROTOCOLS_BY_ONNX_ID: Readonly<
   4: shoulderExternalRotationProtocol,
 };
 
+/**
+ * MobiPhysio-only lookup by app exercise_id (returns null for the 7 non-MobiPhysio exercises).
+ */
 export function getExerciseProtocolByAppId(
+  appExerciseId: number,
+  overridesByAppId?: Record<number, ExerciseProtocol>,
+): ExerciseProtocol | null {
+  if (!Number.isInteger(appExerciseId)) {
+    return null;
+  }
+  if (
+    overridesByAppId &&
+    overridesByAppId[appExerciseId] &&
+    appExerciseId in MOBIPHYSIO_PROTOCOLS_BY_APP_ID
+  ) {
+    return overridesByAppId[appExerciseId];
+  }
+  return MOBIPHYSIO_PROTOCOLS_BY_APP_ID[appExerciseId] ?? null;
+}
+
+/**
+ * REHAB24-6 lookup by app exercise_id (6 = Leg Abduction Ex4, 7 = Squat Ex6, 9 = Forward Lunge Ex5).
+ */
+export function getRehab246ProtocolByAppId(
+  appExerciseId: number,
+  overridesByAppId?: Record<number, ExerciseProtocol>,
+): ExerciseProtocol | null {
+  if (!Number.isInteger(appExerciseId)) {
+    return null;
+  }
+  if (
+    overridesByAppId &&
+    overridesByAppId[appExerciseId] &&
+    appExerciseId in REHAB246_PROTOCOLS_BY_APP_ID
+  ) {
+    return overridesByAppId[appExerciseId];
+  }
+  return REHAB246_PROTOCOLS_BY_APP_ID[appExerciseId] ?? null;
+}
+
+/**
+ * Unified lookup across all 8 model-backed protocols (5 MobiPhysio + 3 REHAB24-6).
+ */
+export function getAnyExerciseProtocolByAppId(
   appExerciseId: number,
   overridesByAppId?: Record<number, ExerciseProtocol>,
 ): ExerciseProtocol | null {
@@ -56,7 +131,7 @@ export function getExerciseProtocolByAppId(
   if (overridesByAppId && overridesByAppId[appExerciseId]) {
     return overridesByAppId[appExerciseId];
   }
-  return MOBIPHYSIO_PROTOCOLS_BY_APP_ID[appExerciseId] ?? null;
+  return ALL_PROTOCOLS_BY_APP_ID[appExerciseId] ?? null;
 }
 
 export function getExerciseProtocolByOnnxId(

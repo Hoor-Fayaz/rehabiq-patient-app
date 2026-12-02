@@ -153,6 +153,8 @@ export interface RepetitionMetric {
   violation_flags: string[];
   temporal_classification: 'correct' | 'incorrect' | 'unavailable';
   temporal_model_used: TemporalModelName;
+  rehab246_correctness_probability?: number | null;
+  rehab246_paper_code?: 'Ex4' | 'Ex5' | 'Ex6' | null;
   timestamp_ms: number;
 }
 
@@ -200,6 +202,8 @@ export interface SessionAssessmentReport {
   exercise_name: string;
   is_mobiphysio_model_supported: boolean;
   onnx_exercise_id: 0 | 1 | 2 | 3 | 4 | null;
+  is_rehab246_model_supported?: boolean;
+  rehab246_paper_exercise_code?: 'Ex4' | 'Ex5' | 'Ex6' | null;
   protocol_version: string | null;
   protocol_approval_status: 'pending' | 'approved' | 'rejected' | 'superseded' | 'not_applicable';
   approving_therapist_id: string | null;
@@ -214,6 +218,25 @@ export interface SessionAssessmentReport {
     predictions: Array<{ score: number; latency_ms: number | null; timestamp_ms: number }>;
     mean_predicted_score: number | null;
     latest_predicted_score: number | null;
+  };
+  /** Supplementary REHAB24-6 biomechanical correctness predictions (Ex4, Ex5, Ex6; non-diagnostic). */
+  rehab246_assessment?: {
+    model_name: string;
+    model_version: string;
+    paper_exercise_code: 'Ex4' | 'Ex5' | 'Ex6';
+    is_clinically_validated: false;
+    threshold: number;
+    predictions: Array<{
+      probability: number;
+      prediction: 'correct' | 'incorrect';
+      valid_frames: number;
+      latency_ms: number | null;
+      timestamp_ms: number;
+    }>;
+    mean_correctness_probability: number | null;
+    latest_prediction: 'correct' | 'incorrect' | null;
+    correct_count: number;
+    incorrect_count: number;
   };
   /** Clearly separated deterministic therapist-approved rule observations. */
   rule_observations: {
