@@ -100,6 +100,7 @@ from .speech_service import (
 )
 from .coach_assistant import generate_coach_response
 from .migrations import upgrade_mobiphysio_schema
+from .mobiphysio_v2_service import mobiphysio_v2_backend_service
 from .rehab246_service import rehab246_backend_service
 from .security import hash_password, verify_password, needs_rehash
 
@@ -177,6 +178,33 @@ def health_check():
         "service": "RehabIQ Tele-Rehabilitation Backend API",
         "timestamp": datetime.utcnow().isoformat() + "Z",
     }
+
+
+@app.get("/download-apk")
+def download_android_apk():
+    """Serves the latest built RehabIQ Android APK directly to mobile browsers over LAN."""
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    candidates = [
+        (
+            os.path.join(project_root, "android", "app", "build", "outputs", "apk", "release", "app-release.apk"),
+            "RehabIQ-Standalone.apk",
+        ),
+        (
+            os.path.join(project_root, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk"),
+            "RehabIQ-Debug.apk",
+        ),
+    ]
+    for apk_path, download_name in candidates:
+        if os.path.exists(apk_path):
+            return FileResponse(
+                apk_path,
+                media_type="application/vnd.android.package-archive",
+                filename=download_name,
+            )
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="No Android APK found yet. Build the APK first.",
+    )
 
 
 @app.post("/api/v1/debug/onnx-report")
@@ -3146,5 +3174,47 @@ async def predict_rehab246_sequence(request: Request):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+
+# ==============================================================================
+# SECTION: MOBIPHYSIO v2 BIOMECHANICAL CLASSIFICATION & EAAQ ENDPOINTS (E01/E03/E05/E07/E08)
+# ==============================================================================
+
+
+@app.get("/api/v1/ai/mobiphysio/v2/manifest")
+def get_mobiphysio_v2_manifest():
+    """Returns MobiPhysio v2 deployment manifest, LOPO metrics, and original paper/EAAQ annotations."""
+    return mobiphysio_v2_backend_service.get_manifest_with_annotations()
+
+
+@app.post("/api/v1/ai/mobiphysio/v2/predict")
+async def predict_mobiphysio_v2_sequence(request: Request):
+    """
+    Runs MobiPhysio v2 biomechanical Correct/Incorrect classification, continuous
+    0-100 EAAQ scoring, and 7-item EAAQ (PF1-PF4, CF1-CF3) breakdown on a (T, 17, 4)
+    or (T, 68) hip-centered COCO-17 pose sequence + timestamps_ms.
+    """
+    payload = await request.json()
+    exercise = payload.get("exercise")
+    if exercise is None:
+        exercise = payload.get("app_exercise_id")
+    pose_sequence = payload.get("pose_sequence")
+    if pose_sequence is None:
+        pose_sequence = payload.get("pose_seq")
+    timestamps_ms = payload.get("timestamps_ms")
+    valid_ratio = payload.get("valid_ratio", 1.0)
+    try:
+        return mobiphysio_v2_backend_service.predict(
+            exercise=exercise,
+            pose_sequence=pose_sequence,
+            timestamps_ms=timestamps_ms,
+            valid_ratio=valid_ratio,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
 
 

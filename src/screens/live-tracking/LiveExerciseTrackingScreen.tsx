@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   GestureResponderEvent,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -20,6 +21,10 @@ import { usePoseTracking } from '../../hooks/usePoseTracking';
 import { sessionService } from '../../services/sessions/sessionService';
 import { azureSpeechService } from '../../services/speech/azureSpeechService';
 import { getExerciseCoachingGuide } from '../../constants/exerciseCoaching';
+import {
+  getMobiPhysioV2ExerciseByAppId,
+  MobiPhysioPhysioGuidelineStep,
+} from '../../services/ai/mobiphysioV2ModelConfig';
 import { RehabIQTheme } from '../../theme';
 import {
   DetectedPersonCandidate,
@@ -58,6 +63,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
 
   const isUr = language === 'ur';
   const [debugMode, setDebugMode] = useState<boolean>(false);
+  const [showPhysioGuide, setShowPhysioGuide] = useState<boolean>(false);
   const sessionId = useMemo(() => `sess-${Date.now()}`, []);
   const startedAtRef = useRef<string>(new Date().toISOString());
 
@@ -67,6 +73,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     ruleState,
     repetitionMetrics,
     onnxQualityState,
+    mobiphysioV2State,
     rehab246State,
     activeProtocol,
     sessionState,
@@ -108,6 +115,10 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
 
   const coachingGuide = useMemo(
     () => getExerciseCoachingGuide(exercise.exercise_id),
+    [exercise.exercise_id],
+  );
+  const mobiphysioV2Mapping = useMemo(
+    () => getMobiPhysioV2ExerciseByAppId(exercise.exercise_id),
     [exercise.exercise_id],
   );
   const prevRepCountRef = useRef<number>(0);
@@ -343,6 +354,34 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     strings.liveTracking.sessionStates?.[sessionState] ?? sessionState;
   const activePhaseLabel = latestAnalysis?.movementPhase ?? ruleState.phase;
 
+  // Match active movement phase to the corresponding MobiPhysio physiotherapist step
+  const activePhysioGuidelineStep = useMemo<MobiPhysioPhysioGuidelineStep | null>(() => {
+    if (!mobiphysioV2Mapping) {
+      return null;
+    }
+    const steps = mobiphysioV2Mapping.paperAnnotation.physiotherapistGuidelines;
+    if (!steps || steps.length === 0) {
+      return null;
+    }
+    const phaseUpper = String(activePhaseLabel).toUpperCase();
+    let targetPhase: MobiPhysioPhysioGuidelineStep['phase'] = 'SETUP';
+    if (phaseUpper === 'READY' || phaseUpper === 'REST') {
+      targetPhase = ruleState.repCount === 0 ? 'SETUP' : 'START';
+    } else if (
+      phaseUpper === 'RAISING' ||
+      phaseUpper === 'CONCENTRIC' ||
+      phaseUpper === 'HOLD' ||
+      phaseUpper === 'ROTATING' ||
+      phaseUpper === 'CIRCLING' ||
+      phaseUpper === 'FLEXING'
+    ) {
+      targetPhase = 'PEAK';
+    } else if (phaseUpper === 'LOWERING' || phaseUpper === 'ECCENTRIC') {
+      targetPhase = 'RETURN';
+    }
+    return steps.find(s => s.phase === targetPhase) ?? steps[0];
+  }, [activePhaseLabel, mobiphysioV2Mapping, ruleState.repCount]);
+
   return (
     <View style={styles.safeArea}>
       <TouchableOpacity
@@ -372,7 +411,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </View>
         )}
 
-        {/* Real 17-Joint Anatomical Pose Tracking Overlay Directly Over User with White/Red Highlighting */}
+        {/* Real 17-Joint Anatomical Pose Tracking Overlay Directly Over User with White/Red Highlighting & Live Target Angles */}
         <LiveSkeletonOverlay
           frame={currentFrame}
           candidates={trackedPeople.length > 0 ? trackedPeople : candidates}
@@ -382,6 +421,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           containerWidth={viewportDims.width}
           containerHeight={viewportDims.height}
           activeViolations={ruleState.activeViolations}
+          liveAngles={latestAnalysis?.isReliable ? latestAnalysis.displayAngles : undefined}
         />
 
         {/* Minimal Translucent Top HUD Bar (Clear Dynamic Island) */}
@@ -411,11 +451,28 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
               {ruleState.lastMeasuredAngleDeg}°)
               {rehab246State.isSupportedExercise && rehab246State.paperExerciseCode
                 ? ` • REHAB24-6 ${rehab246State.paperExerciseCode}`
-                : ''}
+                : mobiphysioV2State.isSupportedExercise &&
+                    mobiphysioV2State.paperExerciseCode
+                  ? ` • MobiPhysio ${mobiphysioV2State.paperExerciseCode}`
+                  : ''}
             </Text>
           </View>
 
           <View style={styles.headerRightActions}>
+            {mobiphysioV2Mapping ? (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={strings.liveTracking.physioGuideButton}
+                testID="physio-guide-toggle-btn"
+                style={[
+                  styles.flipCameraBtn,
+                  showPhysioGuide && styles.guideBtnActive,
+                ]}
+                onPress={() => setShowPhysioGuide(prev => !prev)}>
+                <Text style={styles.flipCameraIcon}>🩺</Text>
+              </TouchableOpacity>
+            ) : null}
+
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel="Toggle debug mode"
@@ -540,6 +597,77 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
                 </Text>
               </View>
             )
+          ) : mobiphysioV2State.isSupportedExercise ? (
+            mobiphysioV2State.status === 'error' &&
+            mobiphysioV2State.prediction === null ? (
+              <View
+                testID="mobiphysio-v2-quality-error"
+                style={[styles.aiQualityPill, styles.aiQualityErrorPill]}>
+                <Text style={[styles.aiQualityErrorText, isUr && styles.textRight]}>
+                  {strings.liveTracking.aiErrorPrefix}
+                  {mobiphysioV2State.errorMessage
+                    ? `: ${mobiphysioV2State.errorMessage}`
+                    : ''}
+                </Text>
+              </View>
+            ) : mobiphysioV2State.prediction !== null &&
+              mobiphysioV2State.correctnessProbability !== null ? (
+              <View
+                testID="mobiphysio-v2-quality-score"
+                style={[
+                  styles.aiQualityPill,
+                  mobiphysioV2State.prediction === 'correct'
+                    ? styles.rehab246CorrectPill
+                    : styles.rehab246IncorrectPill,
+                ]}>
+                <View style={styles.aiQualityHeaderRow}>
+                  <Text style={styles.rehab246BadgeLabel}>
+                    {strings.liveTracking.mobiphysioV2Label}{' '}
+                    {mobiphysioV2State.paperExerciseCode}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.rehab246VerdictText,
+                      mobiphysioV2State.prediction === 'correct'
+                        ? styles.rehab246CorrectText
+                        : styles.rehab246IncorrectText,
+                    ]}>
+                    {mobiphysioV2State.prediction === 'correct'
+                      ? strings.liveTracking.mobiphysioV2Correct
+                      : strings.liveTracking.mobiphysioV2Incorrect}
+                  </Text>
+                  <Text style={styles.aiQualityScoreValue}>
+                    {mobiphysioV2State.correctnessPercent !== null
+                      ? `${mobiphysioV2State.correctnessPercent.toFixed(0)}%`
+                      : `${(mobiphysioV2State.correctnessProbability * 100).toFixed(0)}%`}
+                  </Text>
+                </View>
+                <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                  {`EAAQ ${
+                    mobiphysioV2State.predictedEaaqScore !== null
+                      ? mobiphysioV2State.predictedEaaqScore.toFixed(0)
+                      : '--'
+                  }/100${
+                    mobiphysioV2State.primaryFactorsAvgPct !== null &&
+                    mobiphysioV2State.controlFactorsAvgPct !== null
+                      ? ` • PF ${mobiphysioV2State.primaryFactorsAvgPct.toFixed(0)}% • CF ${mobiphysioV2State.controlFactorsAvgPct.toFixed(0)}%`
+                      : ''
+                  }${
+                    mobiphysioV2State.lastLatencyMs !== null
+                      ? ` • ${mobiphysioV2State.lastLatencyMs} ms`
+                      : ''
+                  }`}
+                </Text>
+              </View>
+            ) : (
+              <View
+                testID="mobiphysio-v2-quality-loading"
+                style={[styles.aiQualityPill, styles.aiQualityLoadingPill]}>
+                <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                  {`${strings.liveTracking.mobiphysioV2Label} ${mobiphysioV2State.paperExerciseCode ?? ''} • ${strings.liveTracking.mobiphysioV2BufferingPrefix}: ${mobiphysioV2State.bufferedFrames}/${mobiphysioV2State.minRequiredFrames}`}
+                </Text>
+              </View>
+            )
           ) : !onnxQualityState.isSupportedExercise ? (
             <View
               testID="onnx-quality-unsupported"
@@ -608,6 +736,9 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
                 </Text>
                 <Text style={styles.angleChipValue}>
                   {Math.round(angleMetric.valueDeg)}°
+                  {angleMetric.targetDeg !== undefined && angleMetric.targetDeg > 0
+                    ? ` / ${Math.round(angleMetric.targetDeg)}°`
+                    : ''}
                 </Text>
               </View>
             ))}
@@ -728,6 +859,162 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </View>
         )}
 
+        {/* Continuous Phase-Aware Physiotherapist Exercise Guidelines Strip (MobiPhysio E01/E03/E05/E07/E08) */}
+        {activePhysioGuidelineStep && mobiphysioV2Mapping && !showPhysioGuide ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={strings.liveTracking.physioGuideTitle}
+            testID="physio-live-phase-guide"
+            activeOpacity={0.88}
+            style={styles.physioPhaseStrip}
+            onPress={() => setShowPhysioGuide(true)}>
+            <View
+              style={[
+                styles.physioPhaseHeaderRow,
+                isRTL ? styles.rowReverse : styles.rowNormal,
+              ]}>
+              <Text style={styles.physioPhaseBadge}>
+                🩺 {mobiphysioV2Mapping.paperExerciseCode} •{' '}
+                {isUr
+                  ? activePhysioGuidelineStep.titleUr
+                  : activePhysioGuidelineStep.titleEn}
+              </Text>
+              <Text style={styles.physioPhaseTapHint}>
+                {isUr ? 'مکمل گائیڈ ▾' : 'Full Guide ▾'}
+              </Text>
+            </View>
+            <Text
+              style={[styles.physioPhaseText, isUr && styles.textRight]}
+              numberOfLines={2}>
+              {isUr
+                ? activePhysioGuidelineStep.instructionUr
+                : activePhysioGuidelineStep.instructionEn}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {/* Full Physiotherapist Guidelines & MobiPhysio EAAQ Overlay Panel */}
+        {showPhysioGuide && mobiphysioV2Mapping ? (
+          <View testID="physio-guide-modal" style={styles.physioGuideOverlay}>
+            <View style={styles.physioGuideCard}>
+              <View
+                style={[
+                  styles.physioGuideHeader,
+                  isRTL ? styles.rowReverse : styles.rowNormal,
+                ]}>
+                <View style={styles.physioGuideTitleWrap}>
+                  <Text style={[styles.physioGuideTitle, isUr && styles.textRight]}>
+                    🩺 {strings.liveTracking.physioGuideTitle}
+                  </Text>
+                  <Text style={[styles.physioGuideSubtitle, isUr && styles.textRight]}>
+                    {`${mobiphysioV2Mapping.paperExerciseCode} • ${
+                      isUr
+                        ? mobiphysioV2Mapping.displayNameUr
+                        : mobiphysioV2Mapping.paperAnnotation.paperExerciseName
+                    }`}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Close physiotherapist guide"
+                  testID="physio-guide-close-btn"
+                  style={styles.physioGuideCloseBtn}
+                  onPress={() => setShowPhysioGuide(false)}>
+                  <Text style={styles.physioGuideCloseText}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                style={styles.physioGuideScroll}
+                showsVerticalScrollIndicator={false}>
+                {/* Camera & Posture Setup */}
+                <View style={styles.physioGuideSection}>
+                  <Text style={[styles.physioSectionLabel, isUr && styles.textRight]}>
+                    {isUr ? 'کیمرہ اور پوزیشن سیٹ اپ' : 'CAMERA & POSTURE SETUP'}
+                  </Text>
+                  <Text style={[styles.physioSectionBody, isUr && styles.textRight]}>
+                    {isUr
+                      ? mobiphysioV2Mapping.paperAnnotation.recommendedCameraViewUr
+                      : mobiphysioV2Mapping.paperAnnotation.recommendedCameraViewEn}
+                  </Text>
+                </View>
+
+                {/* Step-by-step Physiotherapist Guidelines */}
+                <View style={styles.physioGuideSection}>
+                  <Text style={[styles.physioSectionLabel, isUr && styles.textRight]}>
+                    {isUr ? 'مرحلہ وار فزیو تھراپی ہدایات' : 'STEP-BY-STEP MOVEMENT PROTOCOL'}
+                  </Text>
+                  {mobiphysioV2Mapping.paperAnnotation.physiotherapistGuidelines.map(
+                    step => (
+                      <View key={step.phase} style={styles.physioStepRow}>
+                        <Text style={[styles.physioStepTitle, isUr && styles.textRight]}>
+                          {isUr ? step.titleUr : step.titleEn}
+                        </Text>
+                        <Text style={[styles.physioStepBody, isUr && styles.textRight]}>
+                          {isUr ? step.instructionUr : step.instructionEn}
+                        </Text>
+                      </View>
+                    ),
+                  )}
+                </View>
+
+                {/* Original MobiPhysio EAAQ Primary & Control Factors */}
+                <View style={styles.physioGuideSection}>
+                  <Text style={[styles.physioSectionLabel, isUr && styles.textRight]}>
+                    {`${strings.liveTracking.eaaqPrimaryLabel}${
+                      mobiphysioV2State.primaryFactorsAvgPct !== null
+                        ? ` • ${mobiphysioV2State.primaryFactorsAvgPct.toFixed(0)}%`
+                        : ''
+                    }`}
+                  </Text>
+                  {(isUr
+                    ? mobiphysioV2Mapping.paperAnnotation.eaaqPrimaryFactorsUr
+                    : mobiphysioV2Mapping.paperAnnotation.eaaqPrimaryFactorsEn
+                  ).map((item, idx) => (
+                    <Text
+                      key={`pf-${idx}`}
+                      style={[styles.physioBulletText, isUr && styles.textRight]}>
+                      • {item}
+                    </Text>
+                  ))}
+                </View>
+
+                <View style={styles.physioGuideSection}>
+                  <Text style={[styles.physioSectionLabel, isUr && styles.textRight]}>
+                    {`${strings.liveTracking.eaaqControlLabel}${
+                      mobiphysioV2State.controlFactorsAvgPct !== null
+                        ? ` • ${mobiphysioV2State.controlFactorsAvgPct.toFixed(0)}%`
+                        : ''
+                    }`}
+                  </Text>
+                  {(isUr
+                    ? mobiphysioV2Mapping.paperAnnotation.eaaqControlFactorsUr
+                    : mobiphysioV2Mapping.paperAnnotation.eaaqControlFactorsEn
+                  ).map((item, idx) => (
+                    <Text
+                      key={`cf-${idx}`}
+                      style={[styles.physioBulletText, isUr && styles.textRight]}>
+                      • {item}
+                    </Text>
+                  ))}
+                </View>
+
+                {/* Clinical Safety Note */}
+                <View style={[styles.physioGuideSection, styles.physioSafetyBox]}>
+                  <Text style={[styles.physioSafetyLabel, isUr && styles.textRight]}>
+                    {isUr ? 'حفاظتی ہدایت' : 'CLINICAL SAFETY NOTE'}
+                  </Text>
+                  <Text style={[styles.physioSafetyText, isUr && styles.textRight]}>
+                    {isUr
+                      ? mobiphysioV2Mapping.paperAnnotation.safetyNoteUr
+                      : mobiphysioV2Mapping.paperAnnotation.safetyNoteEn}
+                  </Text>
+                </View>
+              </ScrollView>
+            </View>
+          </View>
+        ) : null}
+
         {/* Bottom Patient-Friendly Feedback Banner + Controls (Clear Home Indicator) */}
         <View
           style={[
@@ -834,6 +1121,10 @@ const styles = StyleSheet.create({
   debugBtnActive: {
     backgroundColor: 'rgba(245, 158, 11, 0.35)',
     borderColor: '#F59E0B',
+  },
+  guideBtnActive: {
+    backgroundColor: 'rgba(16, 185, 129, 0.35)',
+    borderColor: '#10B981',
   },
   debugIconText: {
     color: '#F59E0B',
@@ -1339,5 +1630,150 @@ const styles = StyleSheet.create({
     color: RehabIQTheme.colors.poseLeftBlue,
     fontSize: 11,
     fontWeight: '700',
+  },
+  physioPhaseStrip: {
+    backgroundColor: 'rgba(15, 23, 42, 0.88)',
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.4)',
+    zIndex: 20,
+  },
+  physioPhaseHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  physioPhaseBadge: {
+    color: '#38BDF8',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+  physioPhaseTapHint: {
+    color: 'rgba(226, 232, 240, 0.72)',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  physioPhaseText: {
+    color: '#F8FAFC',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  physioGuideOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(2, 6, 23, 0.78)',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 48,
+    zIndex: 40,
+  },
+  physioGuideCard: {
+    backgroundColor: '#0F172A',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.4)',
+    padding: 16,
+    maxHeight: '88%',
+  },
+  physioGuideHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  physioGuideTitleWrap: {
+    flex: 1,
+    paddingRight: 8,
+  },
+  physioGuideTitle: {
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  physioGuideSubtitle: {
+    color: '#38BDF8',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  physioGuideCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(148, 163, 184, 0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  physioGuideCloseText: {
+    color: '#F8FAFC',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  physioGuideScroll: {
+    flexGrow: 0,
+  },
+  physioGuideSection: {
+    backgroundColor: 'rgba(30, 41, 59, 0.75)',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 8,
+  },
+  physioSectionLabel: {
+    color: '#34D399',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  physioSectionBody: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  physioStepRow: {
+    marginBottom: 6,
+  },
+  physioStepTitle: {
+    color: '#F8FAFC',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  physioStepBody: {
+    color: '#CBD5E1',
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  physioBulletText: {
+    color: '#E2E8F0',
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginBottom: 3,
+  },
+  physioSafetyBox: {
+    backgroundColor: 'rgba(120, 53, 15, 0.45)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.5)',
+  },
+  physioSafetyLabel: {
+    color: '#FBBF24',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    marginBottom: 3,
+  },
+  physioSafetyText: {
+    color: '#FEF3C7',
+    fontSize: 11.5,
+    lineHeight: 16,
   },
 });

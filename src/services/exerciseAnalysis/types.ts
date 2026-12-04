@@ -9,8 +9,13 @@ export interface LiveDisplayAngleMetric {
   key: string;
   labelEn: string;
   labelUr: string;
+  shortLabelEn?: string;
   valueDeg: number;
   targetDeg?: number;
+  targetMinDeg?: number;
+  targetMaxDeg?: number;
+  /** Optional joint landmark where this live angle badge should be drawn on the SVG skeleton */
+  anchorJoint?: Joint17Name;
 }
 
 export type AnalysisTrackingStatus =

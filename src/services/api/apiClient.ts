@@ -1,6 +1,6 @@
 export const ANDROID_EMULATOR_API_BASE_URL = 'http://10.0.2.2:8000/api/v1';
 export const LOCALHOST_API_BASE_URL = 'http://127.0.0.1:8000/api/v1';
-export const PHYSICAL_DEVICE_LAN_API_BASE_URL = 'http://192.168.1.13:8000/api/v1';
+export const PHYSICAL_DEVICE_LAN_API_BASE_URL = 'http://192.168.1.8:8000/api/v1';
 
 /**
  * Safely detects the active React Native Platform.OS ('android' | 'ios' | 'host')

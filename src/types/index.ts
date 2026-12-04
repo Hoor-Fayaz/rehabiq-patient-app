@@ -155,6 +155,9 @@ export interface RepetitionMetric {
   temporal_model_used: TemporalModelName;
   rehab246_correctness_probability?: number | null;
   rehab246_paper_code?: 'Ex4' | 'Ex5' | 'Ex6' | null;
+  mobiphysio_v2_correctness_probability?: number | null;
+  mobiphysio_v2_eaaq_score?: number | null;
+  mobiphysio_v2_paper_code?: 'E01' | 'E03' | 'E05' | 'E07' | 'E08' | null;
   timestamp_ms: number;
 }
 
@@ -204,6 +207,7 @@ export interface SessionAssessmentReport {
   onnx_exercise_id: 0 | 1 | 2 | 3 | 4 | null;
   is_rehab246_model_supported?: boolean;
   rehab246_paper_exercise_code?: 'Ex4' | 'Ex5' | 'Ex6' | null;
+  mobiphysio_paper_exercise_code?: 'E01' | 'E03' | 'E05' | 'E07' | 'E08' | null;
   protocol_version: string | null;
   protocol_approval_status: 'pending' | 'approved' | 'rejected' | 'superseded' | 'not_applicable';
   approving_therapist_id: string | null;
@@ -235,6 +239,32 @@ export interface SessionAssessmentReport {
     }>;
     mean_correctness_probability: number | null;
     latest_prediction: 'correct' | 'incorrect' | null;
+    correct_count: number;
+    incorrect_count: number;
+  };
+  /** Supplementary MobiPhysio v2 biomechanical Correct/Incorrect classifier + EAAQ 0-100 & 7-item breakdown (E01, E03, E05, E07, E08; non-diagnostic). */
+  mobiphysio_v2_assessment?: {
+    model_name: string;
+    model_version: string;
+    paper_exercise_code: 'E01' | 'E03' | 'E05' | 'E07' | 'E08';
+    is_clinically_validated: false;
+    threshold: number;
+    classification_cutoff_eaaq: number;
+    predictions: Array<{
+      probability: number;
+      prediction: 'correct' | 'incorrect';
+      eaaq_score: number;
+      primary_factors_avg_pct: number | null;
+      control_factors_avg_pct: number | null;
+      valid_frames: number;
+      latency_ms: number | null;
+      timestamp_ms: number;
+    }>;
+    mean_correctness_probability: number | null;
+    mean_eaaq_score: number | null;
+    latest_prediction: 'correct' | 'incorrect' | null;
+    latest_eaaq_score: number | null;
+    latest_eaaq_subscores: Record<'PF1' | 'PF2' | 'PF3' | 'PF4' | 'CF1' | 'CF2' | 'CF3', number> | null;
     correct_count: number;
     incorrect_count: number;
   };
