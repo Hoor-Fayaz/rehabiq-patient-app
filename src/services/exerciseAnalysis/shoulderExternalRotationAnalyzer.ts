@@ -122,6 +122,41 @@ export function analyzeShoulderExternalRotationFrame(
     movementPhase = 'HOLD';
   }
 
+  const displayAngles = [
+    {
+      key: 'external_rotation',
+      labelEn: 'Rotation',
+      labelUr: 'بیرونی گردش',
+      shortLabelEn: 'ROT',
+      valueDeg: primaryAngleDeg,
+      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 55,
+      targetMinDeg: 35,
+      targetMaxDeg: 75,
+      anchorJoint: `${sideForMetrics}_wrist` as Joint17Name,
+    },
+    {
+      key: 'elbow_flexion',
+      labelEn: 'Elbow 90°',
+      labelUr: 'کہنی 90°',
+      shortLabelEn: 'EL',
+      valueDeg: elbowFlexionAngleDeg,
+      targetDeg: 90,
+      targetMinDeg: 75,
+      targetMaxDeg: 110,
+      anchorJoint: `${sideForMetrics}_elbow` as Joint17Name,
+    },
+    {
+      key: 'trunk_lean',
+      labelEn: 'Trunk',
+      labelUr: 'دھڑ',
+      shortLabelEn: 'TRK',
+      valueDeg: trunkLean.angleDeg,
+      targetDeg: 0,
+      targetMinDeg: 0,
+      targetMaxDeg: 12,
+    },
+  ];
+
   return {
     exerciseId: protocol.exercise_id,
     onnxExerciseId: protocol.onnx_exercise_id,
@@ -140,6 +175,7 @@ export function analyzeShoulderExternalRotationFrame(
     movementSmoothness: smoothness,
     trunkInclinationDeg: trunkLean.angleDeg,
     leftRightAsymmetryDeg: Math.abs(leftRot - rightRot),
+    displayAngles,
     measurements: {
       external_rotation_angle_deg: primaryAngleDeg,
       elbow_flexion_angle_deg: elbowFlexionAngleDeg,

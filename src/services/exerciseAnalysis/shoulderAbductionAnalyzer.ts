@@ -146,6 +146,43 @@ export function analyzeShoulderAbductionFrame(
     movementPhase = 'HOLD';
   }
 
+  const activeSideSingle: 'left' | 'right' =
+    activeSide === 'right' ? 'right' : 'left';
+  const displayAngles = [
+    {
+      key: 'shoulder_abduction',
+      labelEn: 'Shoulder',
+      labelUr: 'کندھا',
+      shortLabelEn: 'SH',
+      valueDeg: primaryAngleDeg,
+      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 90,
+      targetMinDeg: 85,
+      targetMaxDeg: 165,
+      anchorJoint: `${activeSideSingle}_shoulder` as Joint17Name,
+    },
+    {
+      key: 'elbow_extension',
+      labelEn: 'Elbow',
+      labelUr: 'کہنی',
+      shortLabelEn: 'EL',
+      valueDeg: activeElbowExtensionDeg,
+      targetDeg: 175,
+      targetMinDeg: 155,
+      targetMaxDeg: 180,
+      anchorJoint: `${activeSideSingle}_elbow` as Joint17Name,
+    },
+    {
+      key: 'trunk_lean',
+      labelEn: 'Trunk',
+      labelUr: 'دھڑ',
+      shortLabelEn: 'TRK',
+      valueDeg: trunkLean.angleDeg,
+      targetDeg: 0,
+      targetMinDeg: 0,
+      targetMaxDeg: 12,
+    },
+  ];
+
   return {
     exerciseId: protocol.exercise_id,
     onnxExerciseId: protocol.onnx_exercise_id,
@@ -164,6 +201,7 @@ export function analyzeShoulderAbductionFrame(
     movementSmoothness: smoothness,
     trunkInclinationDeg: trunkLean.angleDeg,
     leftRightAsymmetryDeg,
+    displayAngles,
     measurements: {
       shoulder_abduction_angle_deg: primaryAngleDeg,
       elbow_extension_angle_deg: activeElbowExtensionDeg,

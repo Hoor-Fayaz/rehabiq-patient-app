@@ -191,24 +191,120 @@ export function processFrameWithRuleEngine(
       }
     }
 
+    const activeElbowDeg = analysis.measurements.elbow_extension_angle_deg ?? 175;
+    const shoulderTiltDeg = analysis.measurements.shoulder_hiking_tilt_deg ?? 0;
+    const trunkLeanDeg = analysis.trunkInclinationDeg ?? 0;
+    const circFrameViolations: MovementRuleViolation[] = [];
+
+    if (accumulated >= 45 && shoulderTiltDeg > 14) {
+      circFrameViolations.push({
+        code: 'SHOULDER_HIKING',
+        title_en: 'Shoulder hiking during circle',
+        title_ur: 'دائرہ بناتے وقت کندھا اوپر اٹھ گیا',
+        cue_en: 'Relax your neck and drop your shoulder down as you circle.',
+        cue_ur: 'گردن ڈھیلی رکھیں اور دائرہ بناتے وقت کندھے کو نیچے رکھیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: shoulderTiltDeg,
+        target_angle_deg: 0,
+        affectedJoints: ['left_shoulder', 'right_shoulder'],
+        affectedBones: [['left_shoulder', 'right_shoulder']],
+      });
+    }
+    if (accumulated >= 45 && trunkLeanDeg > 14) {
+      circFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Trunk swaying during circumduction',
+        title_ur: 'گول حرکت کے دوران دھڑ جھک رہا ہے',
+        cue_en: 'Keep your torso centered and steady; circle from the shoulder joint.',
+        cue_ur: 'دھڑ کو درمیان میں ساکت رکھیں؛ حرکت صرف کندھے سے کریں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: trunkLeanDeg,
+        target_angle_deg: 0,
+        affectedJoints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_shoulder', 'left_hip'],
+          ['right_shoulder', 'right_hip'],
+        ],
+      });
+    }
+    if (accumulated >= 45 && activeElbowDeg < 130) {
+      circFrameViolations.push({
+        code: 'ELBOW_BENT',
+        title_en: 'Elbow bent during shoulder circle',
+        title_ur: 'کندھے کی گول گردش میں کہنی مڑ گئی',
+        cue_en: 'Keep your elbow comfortably straight as your arm traces the circle.',
+        cue_ur: 'دائرہ بناتے وقت اپنی کہنی کو آرام سے سیدھا رکھیں۔',
+        severity: 'Mild',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: activeElbowDeg,
+        target_angle_deg: 170,
+        affectedJoints: [
+          `${activeSide}_shoulder`,
+          `${activeSide}_elbow`,
+          `${activeSide}_wrist`,
+        ],
+        affectedBones: [
+          [`${activeSide}_shoulder`, `${activeSide}_elbow`],
+          [`${activeSide}_elbow`, `${activeSide}_wrist`],
+        ],
+      });
+    }
+
+    const updatedCircViolations = [...prevState.currentRepViolations];
+    for (const v of circFrameViolations) {
+      if (!updatedCircViolations.some(existing => existing.code === v.code)) {
+        updatedCircViolations.push(v);
+      }
+    }
+
     let nextPhase: MovementPhase = prevState.phase;
     let nextAttemptState = prevState.attemptState || 'IDLE';
     let nextRepCount = prevState.repCount;
+    let nextRejectedCount = prevState.rejectedCount || 0;
+    let allViolations = [...prevState.allViolations];
     let completedRepetition: CompletedRepetitionData | null = null;
     let lastRepTs = prevState.lastCompletedRepTimestampMs;
 
     if (accumulated >= 330 && !isWithinRepCooldown) {
-      nextRepCount = Math.min(targetReps, prevState.repCount + 1);
-      nextAttemptState = 'COMPLETED_ACCEPTED';
-      completedRepetition = {
-        repNo: nextRepCount,
-        setNo: prevState.currentSet,
-        peakAngleDeg: Math.round(accumulated),
-        targetAngleDeg: 360,
-        ruleFormScore: 95,
-        isAccepted: true,
-        violations: [],
-      };
+      const hasSevereViolation = updatedCircViolations.some(
+        v => v.severity === 'Needs focus',
+      );
+      if (!hasSevereViolation) {
+        nextRepCount = Math.min(targetReps, prevState.repCount + 1);
+        nextAttemptState = 'COMPLETED_ACCEPTED';
+        completedRepetition = {
+          repNo: nextRepCount,
+          setNo: prevState.currentSet,
+          peakAngleDeg: Math.round(accumulated),
+          targetAngleDeg: 360,
+          ruleFormScore: updatedCircViolations.length === 0 ? 95 : 86,
+          isAccepted: true,
+          violations: updatedCircViolations,
+        };
+      } else {
+        nextRejectedCount += 1;
+        nextAttemptState = 'COMPLETED_REJECTED';
+        completedRepetition = {
+          repNo: nextAttemptRepNo,
+          setNo: prevState.currentSet,
+          peakAngleDeg: Math.round(accumulated),
+          targetAngleDeg: 360,
+          ruleFormScore: 58,
+          isAccepted: false,
+          rejectionReasonEn: updatedCircViolations[0].title_en,
+          rejectionReasonUr: updatedCircViolations[0].title_ur,
+          violations: updatedCircViolations,
+        };
+        allViolations = [...allViolations, ...updatedCircViolations];
+      }
       accumulated = 0;
       nextPhase = 'REST';
       lastRepTs = frame.timestampMs;
@@ -228,33 +324,43 @@ export function processFrameWithRuleEngine(
     const activeCueEn =
       nextRepCount >= targetReps
         ? 'Target completed! Great job.'
-        : completedRepetition
-          ? 'Great circular repetition! Keep the motion smooth.'
-          : nextPhase === 'REST'
-            ? 'Ready — perform smooth controlled shoulder circles.'
-            : `Continue circular motion (${Math.round(accumulated)}° / 360°).`;
+        : circFrameViolations.length > 0
+          ? circFrameViolations[0].cue_en
+          : completedRepetition
+            ? completedRepetition.isAccepted
+              ? 'Great circular repetition! Keep the motion smooth and round.'
+              : `Attempt not counted: ${completedRepetition.violations[0]?.cue_en ?? 'Keep posture steady.'}`
+            : nextPhase === 'REST'
+              ? 'Ready — trace smooth, controlled 360° shoulder circles.'
+              : `Continue circular motion (${Math.round(accumulated)}° / 360°).`;
     const activeCueUr =
       nextRepCount >= targetReps
         ? 'ہدف مکمل ہو گیا! شاندار کارکردگی۔'
-        : completedRepetition
-          ? 'بہترین گول حرکت! رفتار متوازن رکھیں۔'
-          : nextPhase === 'REST'
-            ? 'تیار ہو جائیں — کندھے کو آہستہ گول دائرے میں گھمائیں۔'
-            : `گول حرکت جاری رکھیں (${Math.round(accumulated)}° / 360°)۔`;
+        : circFrameViolations.length > 0
+          ? circFrameViolations[0].cue_ur
+          : completedRepetition
+            ? completedRepetition.isAccepted
+              ? 'بہترین گول حرکت! رفتار متوازن رکھیں۔'
+              : `کوشش شمار نہیں ہوئی: ${completedRepetition.violations[0]?.cue_ur ?? 'پوزیشن درست رکھیں۔'}`
+            : nextPhase === 'REST'
+              ? 'تیار ہو جائیں — کندھے کو آہستہ 360° گول دائرے میں گھمائیں۔'
+              : `گول حرکت جاری رکھیں (${Math.round(accumulated)}° / 360°)۔`;
 
     return {
       state: {
         ...prevState,
         phase: nextPhase,
         repCount: nextRepCount,
+        rejectedCount: nextRejectedCount,
         attemptState: nextAttemptState,
         currentRepPeakAngleDeg: completedRepetition ? 0 : Math.round(accumulated),
-        currentRepViolations: [],
-        lastMeasuredAngleDeg: Math.round(bearing),
+        currentRepViolations: completedRepetition ? [] : updatedCircViolations,
+        allViolations,
+        lastMeasuredAngleDeg: Math.round(accumulated > 0 ? accumulated : bearing),
         activeCueEn,
         activeCueUr,
         isPausedByQualityGate: false,
-        activeViolations: [],
+        activeViolations: circFrameViolations,
         activeSide,
         lastCompletedRepTimestampMs: lastRepTs,
         circumductionLastBearingDeg: bearing,
@@ -289,7 +395,7 @@ export function processFrameWithRuleEngine(
     detectedFrameViolations = analysis.violations;
     detectedActiveSide = analysis.activeSide;
   } else if (exercise.exercise_id === 2) {
-    // Shoulder External Rotation: use existing analyzer outward forearm angle & phases
+    // MobiPhysio E03 — Shoulder External Rotation: outward forearm angle + EAAQ CF1-CF3 checks
     const analysis = analyzeShoulderExternalRotationFrame(frame, {
       protocol: shoulderExternalRotationProtocol,
     });
@@ -311,8 +417,78 @@ export function processFrameWithRuleEngine(
       analysis.activeSide === 'axial' ? 'left' : analysis.activeSide;
     customStartRatio = 0.25;
     customPeakRatio = 0.60;
+    customMinStartDeg = 12;
+    customMinPeakDeg = 28;
+
+    const sideForCheck: 'left' | 'right' =
+      detectedActiveSide === 'right' ? 'right' : 'left';
+    const elbowDrift = analysis.measurements.elbow_trunk_drift_norm ?? 0;
+    const elbowAngle = analysis.measurements.elbow_flexion_angle_deg ?? 90;
+    const trunkLeanDeg = analysis.trunkInclinationDeg ?? 0;
+
+    if (measuredExcursionDeg >= 15 && elbowDrift > 0.35) {
+      detectedFrameViolations.push({
+        code: 'ELBOW_TRUNK_DRIFT',
+        title_en: 'Elbow winged away from ribcage',
+        title_ur: 'کہنی پہلو سے باہر نکل گئی',
+        cue_en: 'Keep your elbow tucked against your side — do not let it wing out.',
+        cue_ur: 'کہنی کو پہلو کے ساتھ جما کر رکھیں، باہر نہ نکلنے دیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: Math.round(elbowDrift * 100),
+        target_angle_deg: 0,
+        affectedJoints: [`${sideForCheck}_shoulder`, `${sideForCheck}_elbow`],
+        affectedBones: [[`${sideForCheck}_shoulder`, `${sideForCheck}_elbow`]],
+      });
+    }
+    if (measuredExcursionDeg >= 15 && elbowAngle < 50) {
+      detectedFrameViolations.push({
+        code: 'ELBOW_BENT',
+        title_en: 'Elbow over-flexed past 90°',
+        title_ur: 'کہنی 90 درجے سے زیادہ مڑ گئی',
+        cue_en: 'Maintain a steady 90° bend at your elbow while rotating outward.',
+        cue_ur: 'باہر گھماتے وقت کہنی کو 90 درجے پر برقرار رکھیں۔',
+        severity: 'Mild',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: elbowAngle,
+        target_angle_deg: 90,
+        affectedJoints: [
+          `${sideForCheck}_shoulder`,
+          `${sideForCheck}_elbow`,
+          `${sideForCheck}_wrist`,
+        ],
+        affectedBones: [
+          [`${sideForCheck}_shoulder`, `${sideForCheck}_elbow`],
+          [`${sideForCheck}_elbow`, `${sideForCheck}_wrist`],
+        ],
+      });
+    }
+    if (measuredExcursionDeg >= 15 && trunkLeanDeg > 14) {
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Trunk leaned during rotation',
+        title_ur: 'گردش کے دوران دھڑ جھک گیا',
+        cue_en: 'Keep your torso upright and still — rotate only from the shoulder.',
+        cue_ur: 'دھڑ سیدھا اور ساکت رکھیں، صرف کندھے سے حرکت کریں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: trunkLeanDeg,
+        target_angle_deg: 0,
+        affectedJoints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_shoulder', 'left_hip'],
+          ['right_shoulder', 'right_hip'],
+        ],
+      });
+    }
   } else if (exercise.exercise_id === 5) {
-    // Hip Flexion (supine or standing): use rotation-invariant existing Hip Flexion analyzer
+    // MobiPhysio E07 — Hip Flexion (supine side-profile or standing) + EAAQ CF1-CF3 checks
     const analysis = analyzeHipFlexionFrame(frame, {
       protocol: hipFlexionProtocol,
     });
@@ -334,8 +510,70 @@ export function processFrameWithRuleEngine(
       analysis.activeSide === 'right' ? 'right' : 'left';
     customStartRatio = 0.22;
     customPeakRatio = 0.55;
+    customMinStartDeg = 14;
+    customMinPeakDeg = 35;
+
+    const activeLeg: 'left' | 'right' = detectedActiveSide;
+    const isSupine = Boolean(analysis.compensationIndicators.isSupinePosture);
+    const supineTilt = Number(analysis.compensationIndicators.supineTorsoTiltDeg ?? 0);
+    const standingTrunkLean = analysis.trunkInclinationDeg ?? 0;
+    const kneeAngle = analysis.measurements.knee_flexion_angle_deg ?? 175;
+
+    if (isSupine && measuredExcursionDeg >= 20 && supineTilt > 20) {
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Upper back lifted off mat',
+        title_ur: 'اوپری کمر چٹائی سے اٹھ گئی',
+        cue_en: 'Keep your lower back and shoulders flat on the mat while raising your leg.',
+        cue_ur: 'ٹانگ اٹھاتے ہوئے کمر اور کندھوں کو چٹائی پر سیدھا رکھیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: supineTilt,
+        target_angle_deg: 0,
+        affectedJoints: [`${activeLeg}_shoulder`, `${activeLeg}_hip`],
+        affectedBones: [[`${activeLeg}_shoulder`, `${activeLeg}_hip`]],
+      });
+    } else if (!isSupine && measuredExcursionDeg >= 20 && standingTrunkLean > 15) {
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Trunk leaned backward during hip flexion',
+        title_ur: 'ٹانگ اٹھاتے وقت دھڑ پیچھے جھک گیا',
+        cue_en: 'Keep your torso upright; avoid leaning back as your knee rises.',
+        cue_ur: 'دھڑ سیدھا رکھیں؛ گھٹنا اٹھاتے ہوئے پیچھے مت جھکیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: standingTrunkLean,
+        target_angle_deg: 0,
+        affectedJoints: [`${activeLeg}_shoulder`, `${activeLeg}_hip`],
+        affectedBones: [[`${activeLeg}_shoulder`, `${activeLeg}_hip`]],
+      });
+    }
+    if (isSupine && measuredExcursionDeg >= 25 && kneeAngle < 125) {
+      detectedFrameViolations.push({
+        code: 'KNEE_BENT_INWARD',
+        title_en: 'Lifting knee bent during supine hip flexion',
+        title_ur: 'ٹانگ اٹھاتے وقت گھٹنا زیادہ مڑ گیا',
+        cue_en: 'Keep your lifting knee comfortably straight as you raise your leg.',
+        cue_ur: 'ٹانگ اوپر اٹھاتے وقت گھٹنے کو آرام سے سیدھا رکھیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: kneeAngle,
+        target_angle_deg: 175,
+        affectedJoints: [`${activeLeg}_hip`, `${activeLeg}_knee`, `${activeLeg}_ankle`],
+        affectedBones: [
+          [`${activeLeg}_hip`, `${activeLeg}_knee`],
+          [`${activeLeg}_knee`, `${activeLeg}_ankle`],
+        ],
+      });
+    }
   } else if (exercise.exercise_id === 10) {
-    // Lumbar Flexion (supine or standing): use rotation-invariant existing Lumbar Flexion analyzer
+    // MobiPhysio E08 — Lumbar Flexion (Supine Both Leg Flexion or standing) + EAAQ CF1-CF3 checks
     const analysis = analyzeLumbarFlexionFrame(frame, {
       protocol: lumbarFlexionProtocol,
     });
@@ -356,6 +594,57 @@ export function processFrameWithRuleEngine(
     detectedActiveSide = 'bilateral';
     customStartRatio = 0.22;
     customPeakRatio = 0.55;
+    customMinStartDeg = 14;
+    customMinPeakDeg = 35;
+
+    const isSupine = Boolean(analysis.compensationIndicators.isSupinePosture);
+    const supineTilt = Number(analysis.compensationIndicators.supineTorsoTiltDeg ?? 0);
+    const legAsym = analysis.leftRightAsymmetryDeg ?? 0;
+    const minBilateralLegFlex = Number(
+      analysis.compensationIndicators.minBilateralLegFlexDeg ?? 0,
+    );
+
+    if (isSupine && measuredExcursionDeg >= 25 && supineTilt > 22) {
+      detectedFrameViolations.push({
+        code: 'TRUNK_LEAN',
+        title_en: 'Shoulders lifted off mat during lumbar flexion',
+        title_ur: 'لمبر فلیکشن میں کندھے چٹائی سے اٹھ گئے',
+        cue_en: 'Keep your head and upper shoulders relaxed flat on the mat.',
+        cue_ur: 'سر اور کندھوں کو چٹائی پر پرسکون اور سیدھا رکھیں۔',
+        severity: 'Needs focus',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: supineTilt,
+        target_angle_deg: 0,
+        affectedJoints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
+        affectedBones: [
+          ['left_shoulder', 'left_hip'],
+          ['right_shoulder', 'right_hip'],
+        ],
+      });
+    }
+    // Only flag bilateral asymmetry when BOTH legs are visibly lifted (avoids false positives when far leg is occluded in side profile)
+    if (isSupine && measuredExcursionDeg >= 30 && minBilateralLegFlex >= 15 && legAsym > 28) {
+      detectedFrameViolations.push({
+        code: 'KNEE_ASYMMETRY',
+        title_en: 'Legs moving unevenly during Both Leg Flexion',
+        title_ur: 'دونوں ٹانگیں برابر حرکت نہیں کر رہیں',
+        cue_en: 'Draw both knees smoothly together toward your chest at the same pace.',
+        cue_ur: 'دونوں گھٹنوں کو ایک ساتھ اور برابر رفتار سے سینے کی طرف لائیں۔',
+        severity: 'Mild',
+        set_no: prevState.currentSet,
+        rep_no: nextAttemptRepNo,
+        timestamp_ms: frame.timestampMs,
+        measured_angle_deg: legAsym,
+        target_angle_deg: 0,
+        affectedJoints: ['left_hip', 'left_knee', 'right_hip', 'right_knee'],
+        affectedBones: [
+          ['left_hip', 'left_knee'],
+          ['right_hip', 'right_knee'],
+        ],
+      });
+    }
   } else if (exercise.exercise_id === 6) {
     // =========================================================================
     // REHAB24-6 Ex4: LEG ABDUCTION (Standing Hip Abduction)
@@ -853,23 +1142,35 @@ export function processFrameWithRuleEngine(
         const incompleteCueEn =
           exercise.exercise_id === 1
             ? 'Raise your arm slightly higher toward shoulder height.'
-            : exercise.exercise_id === 6
-              ? 'Raise your straightened leg slightly further out to the side.'
-              : exercise.exercise_id === 7
-                ? 'Lower slightly deeper into the squat if comfortable.'
-                : exercise.exercise_id === 9
-                  ? 'Lower your back knee slightly deeper toward a 90° front-knee bend.'
-                  : 'Move a little further toward your prescribed target range.';
+            : exercise.exercise_id === 2
+              ? 'Rotate your forearm slightly further outward while keeping your elbow tucked.'
+              : exercise.exercise_id === 5
+                ? 'Raise your leg slightly higher toward your target hip flexion angle.'
+                : exercise.exercise_id === 10
+                  ? 'Draw both knees slightly closer toward your chest within a pain-free range.'
+                  : exercise.exercise_id === 6
+                    ? 'Raise your straightened leg slightly further out to the side.'
+                    : exercise.exercise_id === 7
+                      ? 'Lower slightly deeper into the squat if comfortable.'
+                      : exercise.exercise_id === 9
+                        ? 'Lower your back knee slightly deeper toward a 90° front-knee bend.'
+                        : 'Move a little further toward your prescribed target range.';
         const incompleteCueUr =
           exercise.exercise_id === 1
             ? 'اپنا بازو تھوڑا اور اوپر کندھے کی اونچائی تک اٹھائیں۔'
-            : exercise.exercise_id === 6
-              ? 'سیدھی ٹانگ کو تھوڑا اور سائیڈ میں اوپر اٹھائیں۔'
-              : exercise.exercise_id === 7
-                ? 'اگر گھٹنوں میں آسانی ہو تو تھوڑا اور نیچے بیٹھیں۔'
-                : exercise.exercise_id === 9
-                  ? 'سامنے والے گھٹنے کو 90 درجے کی طرف لاتے ہوئے تھوڑا اور نیچے جھکیں۔'
-                  : 'مقررہ ہدف تک تھوڑا اور حرکت کریں۔';
+            : exercise.exercise_id === 2
+              ? 'کہنی کو پہلو سے لگا کر بازو کو تھوڑا اور باہر گھمائیں۔'
+              : exercise.exercise_id === 5
+                ? 'ٹانگ کو تھوڑا اور اوپر کولہے کے ہدف زاویے تک اٹھائیں۔'
+                : exercise.exercise_id === 10
+                  ? 'دونوں گھٹنوں کو بغیر درد کی حد میں تھوڑا اور سینے کے قریب لائیں۔'
+                  : exercise.exercise_id === 6
+                    ? 'سیدھی ٹانگ کو تھوڑا اور سائیڈ میں اوپر اٹھائیں۔'
+                    : exercise.exercise_id === 7
+                      ? 'اگر گھٹنوں میں آسانی ہو تو تھوڑا اور نیچے بیٹھیں۔'
+                      : exercise.exercise_id === 9
+                        ? 'سامنے والے گھٹنے کو 90 درجے کی طرف لاتے ہوئے تھوڑا اور نیچے جھکیں۔'
+                        : 'مقررہ ہدف تک تھوڑا اور حرکت کریں۔';
 
         const incompleteViolation: MovementRuleViolation = {
           code: 'INCOMPLETE_ROM',
@@ -998,6 +1299,15 @@ export function processFrameWithRuleEngine(
     if (exercise.exercise_id === 1) {
       activeCueEn = `Raise smoothly toward shoulder height (${measuredExcursionDeg}° / ${targetDeg}°).`;
       activeCueUr = `کندھے کی اونچائی تک آہستہ بازو اٹھائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
+    } else if (exercise.exercise_id === 2) {
+      activeCueEn = `Rotate forearm smoothly outward, elbow tucked (${measuredExcursionDeg}° / ${targetDeg}°).`;
+      activeCueUr = `کہنی پہلو سے لگا کر کلائی باہر گھمائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
+    } else if (exercise.exercise_id === 5) {
+      activeCueEn = `Lift your leg smoothly toward target hip flexion (${measuredExcursionDeg}° / ${targetDeg}°).`;
+      activeCueUr = `ٹانگ کو آہستہ کولہے کے ہدف زاویے تک اٹھائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
+    } else if (exercise.exercise_id === 10) {
+      activeCueEn = `Draw both knees gently toward your chest (${measuredExcursionDeg}° / ${targetDeg}°).`;
+      activeCueUr = `دونوں گھٹنوں کو آہستہ سینے کی طرف لائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;
     } else if (exercise.exercise_id === 6) {
       activeCueEn = `Lift your straight leg smoothly out to the side (${measuredExcursionDeg}° / ${targetDeg}°).`;
       activeCueUr = `سیدھی ٹانگ کو آہستہ سائیڈ میں اٹھائیں (${measuredExcursionDeg}° / ${targetDeg}°)۔`;

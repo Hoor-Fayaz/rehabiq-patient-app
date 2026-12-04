@@ -131,6 +131,45 @@ export function analyzeShoulderCircumductionFrame(
     ? 'CIRCLING'
     : 'READY';
 
+  const activeElbowDeg = calculateJointAngleDeg(
+    joints[`${activeSide}_shoulder`],
+    joints[`${activeSide}_elbow`],
+    joints[`${activeSide}_wrist`],
+  );
+  const armElevationDeg = Math.max(leftElev, rightElev);
+  const displayAngles = [
+    {
+      key: 'arm_elevation',
+      labelEn: 'Shoulder Arc',
+      labelUr: 'کندھے کا دائرہ',
+      shortLabelEn: 'SH',
+      valueDeg: armElevationDeg,
+      targetDeg: 150,
+      targetMinDeg: 60,
+      targetMaxDeg: 180,
+      anchorJoint: `${activeSide}_shoulder` as Joint17Name,
+    },
+    {
+      key: 'elbow_extension',
+      labelEn: 'Elbow',
+      labelUr: 'کہنی',
+      shortLabelEn: 'EL',
+      valueDeg: activeElbowDeg,
+      targetDeg: 170,
+      targetMinDeg: 145,
+      targetMaxDeg: 180,
+      anchorJoint: `${activeSide}_elbow` as Joint17Name,
+    },
+    {
+      key: 'circle_bearing',
+      labelEn: 'Orbit',
+      labelUr: 'زاویہ گردش',
+      shortLabelEn: 'ORB',
+      valueDeg: Math.round(currentBearing),
+      targetDeg: 360,
+    },
+  ];
+
   return {
     exerciseId: protocol.exercise_id,
     onnxExerciseId: protocol.onnx_exercise_id,
@@ -144,16 +183,18 @@ export function analyzeShoulderCircumductionFrame(
     movementPhase,
     activeSide,
     primaryAngleDeg: Math.round(currentBearing),
-    rangeOfMotionDeg: Math.max(leftElev, rightElev),
+    rangeOfMotionDeg: armElevationDeg,
     angularVelocityDegPerSec: angularVelocity,
     movementSmoothness: smoothness,
     trunkInclinationDeg: trunkLean.angleDeg,
     leftRightAsymmetryDeg: Math.abs(leftElev - rightElev),
+    displayAngles,
     measurements: {
       circumduction_radius_norm: radiusNorm,
       circumduction_circularity_ratio: circularityRatio,
       shoulder_hiking_tilt_deg: shoulderTiltDeg,
       trunk_inclination_deg: trunkLean.angleDeg,
+      elbow_extension_angle_deg: activeElbowDeg,
       ...(angularVelocity !== null
         ? { angular_velocity_deg_per_sec: angularVelocity }
         : {}),

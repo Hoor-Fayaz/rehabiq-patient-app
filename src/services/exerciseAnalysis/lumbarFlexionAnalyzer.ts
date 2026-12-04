@@ -99,6 +99,71 @@ export function analyzeLumbarFlexionFrame(
     movementPhase = 'HOLD';
   }
 
+  const isSupinePosture = Math.abs(sh.x - hip.x) > Math.abs(sh.y - hip.y);
+  const supineTorsoTiltDeg = Math.round(
+    Math.abs((Math.atan2(sh.y - hip.y, Math.abs(sh.x - hip.x) + 1e-5) * 180) / Math.PI),
+  );
+  const bothLegsVisible =
+    !frame.joints.left_shoulder?.isMissing &&
+    !frame.joints.left_hip?.isMissing &&
+    !frame.joints.left_knee?.isMissing &&
+    !frame.joints.right_shoulder?.isMissing &&
+    !frame.joints.right_hip?.isMissing &&
+    !frame.joints.right_knee?.isMissing;
+  const leftLegFlexDeg = bothLegsVisible
+    ? computeLumbarFlexionDeg(frame, 'left')
+    : null;
+  const rightLegFlexDeg = bothLegsVisible
+    ? computeLumbarFlexionDeg(frame, 'right')
+    : null;
+  const bilateralLegAsymDeg =
+    leftLegFlexDeg !== null && rightLegFlexDeg !== null
+      ? Math.abs(leftLegFlexDeg - rightLegFlexDeg)
+      : null;
+  const minBilateralLegFlexDeg =
+    leftLegFlexDeg !== null && rightLegFlexDeg !== null
+      ? Math.min(leftLegFlexDeg, rightLegFlexDeg)
+      : null;
+
+  const displayAngles = [
+    {
+      key: 'lumbar_hip_flexion',
+      labelEn: isSupinePosture ? 'Lumbar / Hip' : 'Lumbar Flex',
+      labelUr: 'لمبر فلیکشن',
+      shortLabelEn: 'LUM',
+      valueDeg: lumbarFlexionDeg,
+      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 85,
+      targetMinDeg: 55,
+      targetMaxDeg: 115,
+      anchorJoint: `${side}_hip` as Joint17Name,
+    },
+    ...(kneeAngleDeg !== null
+      ? [
+          {
+            key: 'knee_flexion',
+            labelEn: isSupinePosture ? 'Knee Tuck' : 'Knee',
+            labelUr: 'گھٹنا',
+            shortLabelEn: 'KN',
+            valueDeg: kneeAngleDeg,
+            targetDeg: isSupinePosture ? 80 : 170,
+            targetMinDeg: isSupinePosture ? 45 : 155,
+            targetMaxDeg: isSupinePosture ? 120 : 180,
+            anchorJoint: `${side}_knee` as Joint17Name,
+          },
+        ]
+      : []),
+    {
+      key: 'torso_stability',
+      labelEn: isSupinePosture ? 'Back Flat' : 'Trunk',
+      labelUr: isSupinePosture ? 'کمر سیدھی' : 'دھڑ',
+      shortLabelEn: 'TRK',
+      valueDeg: isSupinePosture ? supineTorsoTiltDeg : trunkInclinationDeg,
+      targetDeg: 0,
+      targetMinDeg: 0,
+      targetMaxDeg: 18,
+    },
+  ];
+
   return {
     exerciseId: protocol.exercise_id,
     onnxExerciseId: protocol.onnx_exercise_id,
@@ -116,11 +181,15 @@ export function analyzeLumbarFlexionFrame(
     angularVelocityDegPerSec: angularVelocity,
     movementSmoothness: smoothness,
     trunkInclinationDeg,
-    leftRightAsymmetryDeg: null,
+    leftRightAsymmetryDeg: bilateralLegAsymDeg,
+    displayAngles,
     measurements: {
       lumbar_flexion_angle_deg: lumbarFlexionDeg,
       trunk_inclination_deg: trunkInclinationDeg,
       ...(kneeAngleDeg !== null ? { knee_flexion_angle_deg: kneeAngleDeg } : {}),
+      ...(bilateralLegAsymDeg !== null
+        ? { left_right_asymmetry_deg: bilateralLegAsymDeg }
+        : {}),
       ...(angularVelocity !== null
         ? { angular_velocity_deg_per_sec: angularVelocity }
         : {}),
@@ -128,7 +197,11 @@ export function analyzeLumbarFlexionFrame(
     },
     compensationIndicators: {
       trunkInclinationDeg,
+      supineTorsoTiltDeg,
+      isSupinePosture,
       ...(kneeAngleDeg !== null ? { kneeAngleDeg } : {}),
+      ...(bilateralLegAsymDeg !== null ? { bilateralLegAsymDeg } : {}),
+      ...(minBilateralLegFlexDeg !== null ? { minBilateralLegFlexDeg } : {}),
     },
     notes: [],
   };

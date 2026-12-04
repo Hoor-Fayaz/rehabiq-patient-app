@@ -17,6 +17,7 @@ import {
   isBoneHighlighted,
   isJointHighlighted,
 } from '../../utils/skeletonHighlight';
+import { LiveDisplayAngleMetric } from '../../services/exerciseAnalysis/types';
 
 export interface LiveSkeletonOverlayProps {
   frame: NormalizedPoseFrame | null;
@@ -30,6 +31,8 @@ export interface LiveSkeletonOverlayProps {
   ghostReference?: CalibratedPoseReference | null;
   isPositionMatched?: boolean;
   activeViolations?: MovementRuleViolation[];
+  /** Optional live biomechanical target angles anchored to MediaPipe/COCO-17 landmarks */
+  liveAngles?: LiveDisplayAngleMetric[];
 }
 
 function getSideColor(
@@ -75,6 +78,7 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
   ghostReference,
   isPositionMatched = false,
   activeViolations = [],
+  liveAngles = [],
 }) => {
   const filterRef = useRef<SkeletonOneEuroFilter>(new SkeletonOneEuroFilter());
   const prevPersonIdRef = useRef<string | null>(null);
@@ -638,6 +642,82 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
                 />
               );
             })}
+
+            {/* Live Target Joint Angle Callouts Anchored Directly on Active Landmarks */}
+            {liveAngles &&
+              liveAngles.map((metric, idx) => {
+                if (!metric.anchorJoint) return null;
+                const pt = screenPoints[metric.anchorJoint];
+                const j = smoothedJoints[metric.anchorJoint];
+                if (!pt || !j || j.isMissing) return null;
+
+                const isViolated = isJointHighlighted(
+                  metric.anchorJoint,
+                  highlightedJoints,
+                );
+                const val = Math.round(metric.valueDeg);
+                const inTarget =
+                  metric.targetMinDeg !== undefined &&
+                  metric.targetMaxDeg !== undefined &&
+                  val >= metric.targetMinDeg &&
+                  val <= metric.targetMaxDeg;
+
+                const tagText =
+                  metric.targetDeg !== undefined && metric.targetDeg > 0
+                    ? `${metric.shortLabelEn ?? metric.labelEn} ${val}°/${Math.round(metric.targetDeg)}°`
+                    : `${metric.shortLabelEn ?? metric.labelEn} ${val}°`;
+                const pillW = Math.max(66, tagText.length * 6.4 + 14);
+                const pillH = 22;
+                const isRightSide = metric.anchorJoint.startsWith('right_');
+                const rawX = isRightSide ? pt.x - pillW - 12 : pt.x + 12;
+                const rawY = pt.y - 11 + (idx % 2 === 1 ? 14 : -14);
+                const pillX = Math.max(8, Math.min(width - pillW - 8, rawX));
+                const pillY = Math.max(40, Math.min(height - pillH - 40, rawY));
+
+                const bgFill = isViolated
+                  ? 'rgba(220, 38, 38, 0.90)'
+                  : inTarget
+                    ? 'rgba(5, 150, 105, 0.90)'
+                    : 'rgba(15, 23, 42, 0.86)';
+                const strokeCol = isViolated
+                  ? '#FCA5A5'
+                  : inTarget
+                    ? '#6EE7B7'
+                    : '#38BDF8';
+
+                return (
+                  <React.Fragment key={`angle-callout-${metric.key}`}>
+                    <Line
+                      x1={pt.x}
+                      y1={pt.y}
+                      x2={isRightSide ? pillX + pillW : pillX}
+                      y2={pillY + pillH / 2}
+                      stroke={strokeCol}
+                      strokeWidth={1.3}
+                      strokeOpacity={0.85}
+                    />
+                    <Rect
+                      x={pillX}
+                      y={pillY}
+                      width={pillW}
+                      height={pillH}
+                      rx={6}
+                      fill={bgFill}
+                      stroke={strokeCol}
+                      strokeWidth={1.2}
+                    />
+                    <SvgText
+                      x={pillX + pillW / 2}
+                      y={pillY + 15}
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize="11"
+                      fontWeight="700">
+                      {tagText}
+                    </SvgText>
+                  </React.Fragment>
+                );
+              })}
           </React.Fragment>
         )}
       </Svg>

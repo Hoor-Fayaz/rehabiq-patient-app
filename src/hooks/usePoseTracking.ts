@@ -16,7 +16,18 @@ import { temporalModelService } from '../services/inference/temporalModelService
 import {
   getMobiPhysioExerciseByAppId,
   MOBIPHYSIO_QUALITY_MODEL_CONFIG,
+  MobiPhysioExerciseKey,
 } from '../services/ai/mobiphysioModelConfig';
+import {
+  getMobiPhysioV2ExerciseByAppId,
+  MOBIPHYSIO_V2_MODEL_CONFIG,
+  MobiPhysioEaaqItemKey,
+  MobiPhysioPaperExerciseCode,
+} from '../services/ai/mobiphysioV2ModelConfig';
+import {
+  mobiphysioV2InferenceService,
+  MobiPhysioV2InferenceService,
+} from '../services/ai/mobiphysioV2InferenceService';
 import {
   getRehab246ExerciseByAppId,
   REHAB246_MODEL_CONFIG,
@@ -111,6 +122,37 @@ export interface LiveRehab246State {
   modelVersion: string;
 }
 
+export type LiveMobiPhysioV2Status =
+  | 'unsupported'
+  | 'buffering'
+  | 'ready'
+  | 'error';
+
+export interface LiveMobiPhysioV2State {
+  status: LiveMobiPhysioV2Status;
+  isSupportedExercise: boolean;
+  exerciseKey: MobiPhysioExerciseKey | null;
+  paperExerciseCode: MobiPhysioPaperExerciseCode | null;
+  paperExerciseName: string | null;
+  bufferedFrames: number;
+  minRequiredFrames: number;
+  /** Unified Correct / Incorrect form classification matching REHAB24-6 */
+  prediction: 'correct' | 'incorrect' | null;
+  correctnessProbability: number | null;
+  correctnessPercent: number | null;
+  classificationCutoffEaaq: number | null;
+  /** Companion MobiPhysio EAAQ 0-100 continuous score + 7-item breakdown */
+  predictedEaaqScore: number | null;
+  eaaqSubscores: Record<MobiPhysioEaaqItemKey, number> | null;
+  primaryFactorsAvgPct: number | null;
+  controlFactorsAvgPct: number | null;
+  lastLatencyMs: number | null;
+  lastUpdatedAtMs: number | null;
+  errorMessage: string | null;
+  modelName: string;
+  modelVersion: string;
+}
+
 export interface UsePoseTrackingOptions {
   exercise: ExerciseWithAssignment;
   poseSource: PoseSourceType;
@@ -119,6 +161,8 @@ export interface UsePoseTrackingOptions {
   initialLockedPersonId?: string | null;
   /** Optional ONNX service instance (defaults to app-lifecycle singleton rehabiqOnnxService). */
   onnxService?: RehabIQQualityOnnxService;
+  /** Optional MobiPhysio v2 inference service instance (defaults to singleton mobiphysioV2InferenceService). */
+  mobiphysioV2Service?: MobiPhysioV2InferenceService;
   /** Optional REHAB24-6 inference service instance (defaults to singleton rehab246InferenceService). */
   rehab246Service?: Rehab246InferenceService;
   /** Minimum interval between live ONNX/REHAB24-6 inference calls in milliseconds (default: 2000ms). */
@@ -170,6 +214,61 @@ function createInitialRehab246State(appExerciseId: number): LiveRehab246State {
   };
 }
 
+function createInitialMobiPhysioV2State(
+  appExerciseId: number,
+): LiveMobiPhysioV2State {
+  const mapping = getMobiPhysioV2ExerciseByAppId(appExerciseId);
+  if (!mapping) {
+    return {
+      status: 'unsupported',
+      isSupportedExercise: false,
+      exerciseKey: null,
+      paperExerciseCode: null,
+      paperExerciseName: null,
+      bufferedFrames: 0,
+      minRequiredFrames:
+        MOBIPHYSIO_V2_MODEL_CONFIG.MIN_VALID_FRAMES_FOR_INFERENCE,
+      prediction: null,
+      correctnessProbability: null,
+      correctnessPercent: null,
+      classificationCutoffEaaq: null,
+      predictedEaaqScore: null,
+      eaaqSubscores: null,
+      primaryFactorsAvgPct: null,
+      controlFactorsAvgPct: null,
+      lastLatencyMs: null,
+      lastUpdatedAtMs: null,
+      errorMessage: null,
+      modelName: MOBIPHYSIO_V2_MODEL_CONFIG.MODEL_NAME,
+      modelVersion: MOBIPHYSIO_V2_MODEL_CONFIG.MODEL_VERSION,
+    };
+  }
+
+  return {
+    status: 'buffering',
+    isSupportedExercise: true,
+    exerciseKey: mapping.exerciseKey,
+    paperExerciseCode: mapping.paperExerciseCode,
+    paperExerciseName: mapping.paperAnnotation.paperExerciseName,
+    bufferedFrames: 0,
+    minRequiredFrames:
+      MOBIPHYSIO_V2_MODEL_CONFIG.MIN_VALID_FRAMES_FOR_INFERENCE,
+    prediction: null,
+    correctnessProbability: null,
+    correctnessPercent: null,
+    classificationCutoffEaaq: mapping.classificationCutoffEaaq,
+    predictedEaaqScore: null,
+    eaaqSubscores: null,
+    primaryFactorsAvgPct: null,
+    controlFactorsAvgPct: null,
+    lastLatencyMs: null,
+    lastUpdatedAtMs: null,
+    errorMessage: null,
+    modelName: MOBIPHYSIO_V2_MODEL_CONFIG.MODEL_NAME,
+    modelVersion: MOBIPHYSIO_V2_MODEL_CONFIG.MODEL_VERSION,
+  };
+}
+
 function createInitialOnnxQualityState(
   appExerciseId: number,
   isAlreadyInitialized: boolean,
@@ -213,6 +312,7 @@ export function usePoseTracking({
   sessionId,
   initialLockedPersonId,
   onnxService = rehabiqOnnxService,
+  mobiphysioV2Service = mobiphysioV2InferenceService,
   rehab246Service = rehab246InferenceService,
   onnxInferenceIntervalMs = 2000,
   protocolOverride,
@@ -275,6 +375,10 @@ export function usePoseTracking({
   const [rehab246State, setRehab246State] = useState<LiveRehab246State>(() =>
     createInitialRehab246State(exercise.exercise_id),
   );
+  const [mobiphysioV2State, setMobiphysioV2State] =
+    useState<LiveMobiPhysioV2State>(() =>
+      createInitialMobiPhysioV2State(exercise.exercise_id),
+    );
 
   const trackerRef = useRef<PersonTracker>(new PersonTracker(45));
   const sequenceBufferRef = useRef<NormalizedPoseFrame[]>([]);
@@ -282,6 +386,21 @@ export function usePoseTracking({
   const onnxSequenceBufferRef = useRef<PoseSequenceBuffer>(
     new PoseSequenceBuffer(),
   );
+  const mobiphysioV2BufferRef = useRef<NormalizedPoseFrame[]>([]);
+  const lastMobiphysioV2InferenceMsRef = useRef<number>(0);
+  const mobiphysioV2PredictionsHistoryRef = useRef<
+    Array<{
+      probability: number;
+      prediction: 'correct' | 'incorrect';
+      eaaq_score: number;
+      primary_factors_avg_pct: number | null;
+      control_factors_avg_pct: number | null;
+      eaaq_subscores: Record<MobiPhysioEaaqItemKey, number> | null;
+      valid_frames: number;
+      latency_ms: number | null;
+      timestamp_ms: number;
+    }>
+  >([]);
   const rehab246BufferRef = useRef<NormalizedPoseFrame[]>([]);
   const lastRehab246InferenceMsRef = useRef<number>(0);
   const rehab246PredictionsHistoryRef = useRef<
@@ -382,6 +501,33 @@ export function usePoseTracking({
           ? Number((stats.confidenceSum / stats.totalFrames).toFixed(3))
           : 0;
       const mapping = getMobiPhysioExerciseByAppId(exercise.exercise_id);
+      const mobiV2Mapping = getMobiPhysioV2ExerciseByAppId(exercise.exercise_id);
+      const mobiV2Preds = [...mobiphysioV2PredictionsHistoryRef.current];
+      const mobiV2MeanProb =
+        mobiV2Preds.length > 0
+          ? Number(
+              (
+                mobiV2Preds.reduce((acc, p) => acc + p.probability, 0) /
+                mobiV2Preds.length
+              ).toFixed(4),
+            )
+          : null;
+      const mobiV2MeanEaaq =
+        mobiV2Preds.length > 0
+          ? Number(
+              (
+                mobiV2Preds.reduce((acc, p) => acc + p.eaaq_score, 0) /
+                mobiV2Preds.length
+              ).toFixed(2),
+            )
+          : null;
+      const mobiV2Latest =
+        mobiV2Preds.length > 0 ? mobiV2Preds[mobiV2Preds.length - 1] : null;
+      const mobiV2CorrectCount = mobiV2Preds.filter(
+        p => p.prediction === 'correct',
+      ).length;
+      const mobiV2IncorrectCount = mobiV2Preds.length - mobiV2CorrectCount;
+
       const rehab246Mapping = getRehab246ExerciseByAppId(exercise.exercise_id);
       const r246Preds = [...rehab246PredictionsHistoryRef.current];
       const r246MeanProb =
@@ -412,6 +558,9 @@ export function usePoseTracking({
         rehab246_paper_exercise_code: rehab246Mapping
           ? rehab246Mapping.paperAnnotation.paperExerciseCode
           : null,
+        mobiphysio_paper_exercise_code: mobiV2Mapping
+          ? mobiV2Mapping.paperExerciseCode
+          : null,
         protocol_version: activeProtocol?.protocol_version ?? null,
         protocol_approval_status: activeProtocol?.approval_status ?? 'not_applicable',
         approving_therapist_id: activeProtocol?.approving_therapist_id ?? null,
@@ -440,6 +589,35 @@ export function usePoseTracking({
                 latest_prediction: r246LatestPred,
                 correct_count: r246CorrectCount,
                 incorrect_count: r246IncorrectCount,
+              },
+            }
+          : {}),
+        ...(mobiV2Mapping
+          ? {
+              mobiphysio_v2_assessment: {
+                model_name: MOBIPHYSIO_V2_MODEL_CONFIG.MODEL_NAME,
+                model_version: MOBIPHYSIO_V2_MODEL_CONFIG.MODEL_VERSION,
+                paper_exercise_code: mobiV2Mapping.paperExerciseCode,
+                is_clinically_validated: false as const,
+                threshold: MOBIPHYSIO_V2_MODEL_CONFIG.CLASSIFICATION_THRESHOLD,
+                classification_cutoff_eaaq: mobiV2Mapping.classificationCutoffEaaq,
+                predictions: mobiV2Preds.map(p => ({
+                  probability: p.probability,
+                  prediction: p.prediction,
+                  eaaq_score: p.eaaq_score,
+                  primary_factors_avg_pct: p.primary_factors_avg_pct,
+                  control_factors_avg_pct: p.control_factors_avg_pct,
+                  valid_frames: p.valid_frames,
+                  latency_ms: p.latency_ms,
+                  timestamp_ms: p.timestamp_ms,
+                })),
+                mean_correctness_probability: mobiV2MeanProb,
+                mean_eaaq_score: mobiV2MeanEaaq,
+                latest_prediction: mobiV2Latest?.prediction ?? null,
+                latest_eaaq_score: mobiV2Latest?.eaaq_score ?? null,
+                latest_eaaq_subscores: mobiV2Latest?.eaaq_subscores ?? null,
+                correct_count: mobiV2CorrectCount,
+                incorrect_count: mobiV2IncorrectCount,
               },
             }
           : {}),
@@ -492,6 +670,9 @@ export function usePoseTracking({
     lastOnnxInferenceMsRef.current = 0;
     lastReportedBufferCountRef.current = 0;
     onnxSequenceBufferRef.current.reset(exercise.exercise_id);
+    mobiphysioV2BufferRef.current = [];
+    lastMobiphysioV2InferenceMsRef.current = 0;
+    mobiphysioV2PredictionsHistoryRef.current = [];
     rehab246BufferRef.current = [];
     lastRehab246InferenceMsRef.current = 0;
     rehab246PredictionsHistoryRef.current = [];
@@ -527,6 +708,24 @@ export function usePoseTracking({
       );
     } else {
       setRehab246State(createInitialRehab246State(exercise.exercise_id));
+    }
+
+    const mobiV2Mapping = getMobiPhysioV2ExerciseByAppId(exercise.exercise_id);
+    if (mobiV2Mapping) {
+      const initV2 = mobiphysioV2Service.initialize();
+      setMobiphysioV2State(
+        initV2.success
+          ? createInitialMobiPhysioV2State(exercise.exercise_id)
+          : {
+              ...createInitialMobiPhysioV2State(exercise.exercise_id),
+              status: 'error',
+              errorMessage:
+                initV2.errorMessage ??
+                'Unable to load MobiPhysio v2 biomechanical model weights.',
+            },
+      );
+    } else {
+      setMobiphysioV2State(createInitialMobiPhysioV2State(exercise.exercise_id));
     }
 
     const mapping = getMobiPhysioExerciseByAppId(exercise.exercise_id);
@@ -565,7 +764,7 @@ export function usePoseTracking({
       onnxGenerationRef.current += 1;
       onnxInFlightRef.current = false;
     };
-  }, [exercise.exercise_id, sessionId, onnxService, rehab246Service]);
+  }, [exercise.exercise_id, sessionId, onnxService, mobiphysioV2Service, rehab246Service]);
 
   const resetOnnxQualitySequence = useCallback(() => {
     onnxSequenceBufferRef.current.reset(exercise.exercise_id);
@@ -666,6 +865,12 @@ export function usePoseTracking({
         if (rehab246BufferRef.current.length > 0) {
           rehab246BufferRef.current = [];
           setRehab246State(prev =>
+            prev.isSupportedExercise ? { ...prev, bufferedFrames: 0 } : prev,
+          );
+        }
+        if (mobiphysioV2BufferRef.current.length > 0) {
+          mobiphysioV2BufferRef.current = [];
+          setMobiphysioV2State(prev =>
             prev.isSupportedExercise ? { ...prev, bufferedFrames: 0 } : prev,
           );
         }
@@ -865,6 +1070,90 @@ export function usePoseTracking({
         }
       }
 
+      // Accumulate validated frames for MobiPhysio v2 Correct/Incorrect + EAAQ biomechanical model (E01, E03, E05, E07, E08)
+      const mobiV2Mapping = getMobiPhysioV2ExerciseByAppId(exercise.exercise_id);
+      if (mobiV2Mapping) {
+        const torsoReady =
+          !latestFrame.joints.left_shoulder?.isMissing &&
+          !latestFrame.joints.right_shoulder?.isMissing &&
+          !latestFrame.joints.left_hip?.isMissing &&
+          !latestFrame.joints.right_hip?.isMissing;
+
+        if (torsoReady) {
+          if (
+            mobiphysioV2BufferRef.current.length >=
+            MOBIPHYSIO_V2_MODEL_CONFIG.SEQUENCE_LENGTH
+          ) {
+            mobiphysioV2BufferRef.current.shift();
+          }
+          mobiphysioV2BufferRef.current.push(latestFrame);
+          const bufLen = mobiphysioV2BufferRef.current.length;
+          const minNeeded =
+            MOBIPHYSIO_V2_MODEL_CONFIG.MIN_VALID_FRAMES_FOR_INFERENCE;
+          const cadenceElapsed =
+            lastMobiphysioV2InferenceMsRef.current === 0 ||
+            timestampMs - lastMobiphysioV2InferenceMsRef.current >=
+              onnxInferenceIntervalMs;
+
+          if (bufLen >= minNeeded && cadenceElapsed) {
+            lastMobiphysioV2InferenceMsRef.current = timestampMs;
+            const pred = mobiphysioV2Service.predictForAppExerciseFrames({
+              appExerciseId: exercise.exercise_id,
+              frames: mobiphysioV2BufferRef.current,
+              minValidFrames: minNeeded,
+            });
+            if (
+              pred.success &&
+              pred.prediction !== null &&
+              pred.correctnessProbability !== null &&
+              pred.predictedEaaqScore !== null
+            ) {
+              mobiphysioV2PredictionsHistoryRef.current.push({
+                probability: pred.correctnessProbability,
+                prediction: pred.prediction,
+                eaaq_score: pred.predictedEaaqScore,
+                primary_factors_avg_pct: pred.primaryFactorsAvgPct,
+                control_factors_avg_pct: pred.controlFactorsAvgPct,
+                eaaq_subscores: pred.eaaqSubscores,
+                valid_frames: pred.validFrameCount,
+                latency_ms: pred.latencyMs,
+                timestamp_ms: Date.now(),
+              });
+              setMobiphysioV2State(prev => ({
+                ...prev,
+                status: 'ready',
+                bufferedFrames: bufLen,
+                prediction: pred.prediction,
+                correctnessProbability: pred.correctnessProbability,
+                correctnessPercent: pred.correctnessPercent,
+                classificationCutoffEaaq: pred.classificationCutoffEaaq,
+                predictedEaaqScore: pred.predictedEaaqScore,
+                eaaqSubscores: pred.eaaqSubscores,
+                primaryFactorsAvgPct: pred.primaryFactorsAvgPct,
+                controlFactorsAvgPct: pred.controlFactorsAvgPct,
+                lastLatencyMs: pred.latencyMs,
+                lastUpdatedAtMs: Date.now(),
+                errorMessage: null,
+              }));
+            } else {
+              setMobiphysioV2State(prev => ({
+                ...prev,
+                status: 'error',
+                bufferedFrames: bufLen,
+                errorMessage:
+                  pred.errorMessage ??
+                  'MobiPhysio v2 biomechanical inference failed.',
+              }));
+            }
+          } else if (bufLen === 1 || bufLen % 3 === 0 || bufLen === minNeeded) {
+            setMobiphysioV2State(prev => ({
+              ...prev,
+              bufferedFrames: bufLen,
+            }));
+          }
+        }
+      }
+
       // Accumulate validated frames for REHAB24-6 biomechanical correctness model (Ex4 #6, Ex6 #7, Ex5 #9)
       const rehab246Mapping = getRehab246ExerciseByAppId(exercise.exercise_id);
       if (rehab246Mapping) {
@@ -1040,6 +1329,9 @@ export function usePoseTracking({
         activeRepFramesRef.current = [];
 
         const r246Mapping = getRehab246ExerciseByAppId(exercise.exercise_id);
+        const mobiV2RepMapping = getMobiPhysioV2ExerciseByAppId(
+          exercise.exercise_id,
+        );
         if (r246Mapping && repFramesSnapshot.length >= 3) {
           // Run segmented repetition-level REHAB24-6 biomechanical correctness classification
           // strictly separate from deterministic ruleFormScore
@@ -1092,6 +1384,75 @@ export function usePoseTracking({
             timestamp_ms: timestampMs,
           };
           setRepetitionMetrics(prev => [...prev, newMetric]);
+        } else if (mobiV2RepMapping && (repFramesSnapshot.length >= 6 || mobiphysioV2BufferRef.current.length >= 6)) {
+          // Run repetition-level MobiPhysio v2 Correct/Incorrect + EAAQ biomechanical assessment
+          const framesForInference =
+            repFramesSnapshot.length >= 12
+              ? repFramesSnapshot
+              : mobiphysioV2BufferRef.current.length >= repFramesSnapshot.length
+                ? mobiphysioV2BufferRef.current
+                : repFramesSnapshot;
+          const repPred = mobiphysioV2Service.predictForAppExerciseFrames({
+            appExerciseId: exercise.exercise_id,
+            frames: framesForInference,
+            minValidFrames: 6,
+          });
+          if (
+            repPred.success &&
+            repPred.prediction !== null &&
+            repPred.correctnessProbability !== null &&
+            repPred.predictedEaaqScore !== null
+          ) {
+            mobiphysioV2PredictionsHistoryRef.current.push({
+              probability: repPred.correctnessProbability,
+              prediction: repPred.prediction,
+              eaaq_score: repPred.predictedEaaqScore,
+              primary_factors_avg_pct: repPred.primaryFactorsAvgPct,
+              control_factors_avg_pct: repPred.controlFactorsAvgPct,
+              eaaq_subscores: repPred.eaaqSubscores,
+              valid_frames: repPred.validFrameCount,
+              latency_ms: repPred.latencyMs,
+              timestamp_ms: Date.now(),
+            });
+            setMobiphysioV2State(prev => ({
+              ...prev,
+              status: 'ready',
+              bufferedFrames: framesForInference.length,
+              prediction: repPred.prediction,
+              correctnessProbability: repPred.correctnessProbability,
+              correctnessPercent: repPred.correctnessPercent,
+              classificationCutoffEaaq: repPred.classificationCutoffEaaq,
+              predictedEaaqScore: repPred.predictedEaaqScore,
+              eaaqSubscores: repPred.eaaqSubscores,
+              primaryFactorsAvgPct: repPred.primaryFactorsAvgPct,
+              controlFactorsAvgPct: repPred.controlFactorsAvgPct,
+              lastLatencyMs: repPred.latencyMs,
+              lastUpdatedAtMs: Date.now(),
+              errorMessage: null,
+            }));
+          }
+
+          const newMetric: RepetitionMetric = {
+            metric_id: `${sessionId}-rep-${repData.repNo}`,
+            session_id: sessionId,
+            rep_no: repData.repNo,
+            set_no: repData.setNo,
+            form_score: repData.ruleFormScore,
+            peak_angle_deg: repData.peakAngleDeg,
+            target_angle_deg: repData.targetAngleDeg,
+            violation_flags: repData.violations.map(v => v.title_en),
+            temporal_classification:
+              repPred.success && repPred.prediction
+                ? repPred.prediction
+                : 'unavailable',
+            temporal_model_used: 'BiGRU',
+            mobiphysio_v2_correctness_probability:
+              repPred.correctnessProbability,
+            mobiphysio_v2_eaaq_score: repPred.predictedEaaqScore,
+            mobiphysio_v2_paper_code: mobiV2RepMapping.paperExerciseCode,
+            timestamp_ms: timestampMs,
+          };
+          setRepetitionMetrics(prev => [...prev, newMetric]);
         } else {
           // Run separate temporal sequence model classification (FR-02) without combining into rule score
           void temporalModelService
@@ -1127,6 +1488,7 @@ export function usePoseTracking({
       isPausedByUser,
       language,
       lockedPersonId,
+      mobiphysioV2Service,
       onnxInferenceIntervalMs,
       onnxService,
       poseSource,
@@ -1144,6 +1506,7 @@ export function usePoseTracking({
     repetitionMetrics,
     lastTemporalResult,
     onnxQualityState,
+    mobiphysioV2State,
     rehab246State,
     resetOnnxQualitySequence,
     activeProtocol,

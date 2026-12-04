@@ -131,6 +131,45 @@ export function analyzeHipFlexionFrame(
     movementPhase = 'HOLD';
   }
 
+  const isSupinePosture = Math.abs(sh.x - hip.x) > Math.abs(sh.y - hip.y);
+  const supineTorsoTiltDeg = Math.round(
+    Math.abs((Math.atan2(sh.y - hip.y, Math.abs(sh.x - hip.x) + 1e-5) * 180) / Math.PI),
+  );
+  const displayAngles = [
+    {
+      key: 'hip_flexion',
+      labelEn: 'Hip Flexion',
+      labelUr: 'کولہا فلیکشن',
+      shortLabelEn: 'HIP',
+      valueDeg: hipFlexionExcursionDeg,
+      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 85,
+      targetMinDeg: 60,
+      targetMaxDeg: 105,
+      anchorJoint: `${side}_hip` as Joint17Name,
+    },
+    {
+      key: 'knee_angle',
+      labelEn: 'Knee',
+      labelUr: 'گھٹنا',
+      shortLabelEn: 'KN',
+      valueDeg: kneeFlexionAngleDeg,
+      targetDeg: isSupinePosture ? 175 : 95,
+      targetMinDeg: isSupinePosture ? 150 : 75,
+      targetMaxDeg: isSupinePosture ? 180 : 120,
+      anchorJoint: `${side}_knee` as Joint17Name,
+    },
+    {
+      key: 'torso_stability',
+      labelEn: isSupinePosture ? 'Back Flat' : 'Trunk',
+      labelUr: isSupinePosture ? 'کمر سیدھی' : 'دھڑ',
+      shortLabelEn: 'TRK',
+      valueDeg: isSupinePosture ? supineTorsoTiltDeg : trunkInclinationDeg,
+      targetDeg: 0,
+      targetMinDeg: 0,
+      targetMaxDeg: 15,
+    },
+  ];
+
   return {
     exerciseId: protocol.exercise_id,
     onnxExerciseId: protocol.onnx_exercise_id,
@@ -149,6 +188,7 @@ export function analyzeHipFlexionFrame(
     movementSmoothness: smoothness,
     trunkInclinationDeg,
     leftRightAsymmetryDeg: null,
+    displayAngles,
     measurements: {
       hip_flexion_angle_deg: hipFlexionExcursionDeg,
       knee_flexion_angle_deg: kneeFlexionAngleDeg,
@@ -160,6 +200,8 @@ export function analyzeHipFlexionFrame(
     },
     compensationIndicators: {
       trunkInclinationDeg,
+      supineTorsoTiltDeg,
+      isSupinePosture,
       kneeAngleDeg: kneeFlexionAngleDeg,
     },
     notes: [],
