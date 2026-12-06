@@ -1,7 +1,7 @@
 """Pydantic schemas for RehabIQ FastAPI backend."""
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, validator
 
 
 class LoginRequestSchema(BaseModel):
@@ -43,23 +43,59 @@ class ExerciseAssignmentOutSchema(BaseModel):
     patient_id: str
     exercise_id: int
     target_range: float
+    default_target_angle: float = 90.0
+    min_target_angle: float = 15.0
+    max_target_angle: float = 180.0
+    is_target_customized: bool = False
+    target_angle_updated_at: Optional[str] = None
     prescribed_sets: int
     prescribed_reps: int
     status: Literal["locked", "unlocked"]
+    laterality: Optional[Literal["LEFT_ONLY", "RIGHT_ONLY", "BILATERAL"]] = None
 
 
 class CreateAssignmentInSchema(BaseModel):
     exercise_id: int = Field(..., ge=1, le=12)
-    target_range: float = Field(..., gt=0, le=180)
+    target_range: Optional[float] = None
     prescribed_sets: int = Field(default=3, ge=1, le=10)
     prescribed_reps: int = Field(default=12, ge=1, le=50)
+    laterality: Optional[Literal["LEFT_ONLY", "RIGHT_ONLY", "BILATERAL"]] = None
+
+    @validator("laterality", pre=True)
+    def normalize_laterality_create(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            upper = v.strip().upper()
+            if upper in ("BOTH", "BOTH_SIDES", "BILATERAL", "BOTH (BILATERAL)"):
+                return "BILATERAL"
+            if upper in ("LEFT", "LEFT_ONLY", "LEFT_SIDE", "LEFT (UNILATERAL)"):
+                return "LEFT_ONLY"
+            if upper in ("RIGHT", "RIGHT_ONLY", "RIGHT_SIDE", "RIGHT (UNILATERAL)"):
+                return "RIGHT_ONLY"
+        return v
 
 
 class UpdateAssignmentInSchema(BaseModel):
-    target_range: Optional[float] = Field(None, gt=0, le=180)
+    target_range: Optional[float] = None
     prescribed_sets: Optional[int] = Field(None, ge=1, le=10)
     prescribed_reps: Optional[int] = Field(None, ge=1, le=50)
     status: Optional[Literal["locked", "unlocked"]] = None
+    laterality: Optional[Literal["LEFT_ONLY", "RIGHT_ONLY", "BILATERAL"]] = None
+
+    @validator("laterality", pre=True)
+    def normalize_laterality_update(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            upper = v.strip().upper()
+            if upper in ("BOTH", "BOTH_SIDES", "BILATERAL", "BOTH (BILATERAL)"):
+                return "BILATERAL"
+            if upper in ("LEFT", "LEFT_ONLY", "LEFT_SIDE", "LEFT (UNILATERAL)"):
+                return "LEFT_ONLY"
+            if upper in ("RIGHT", "RIGHT_ONLY", "RIGHT_SIDE", "RIGHT (UNILATERAL)"):
+                return "RIGHT_ONLY"
+        return v
+
+
+class UpdateTargetAngleInSchema(BaseModel):
+    target_range: float
 
 
 class TherapistAssignmentOutSchema(BaseModel):
@@ -68,9 +104,15 @@ class TherapistAssignmentOutSchema(BaseModel):
     exercise_id: int
     exercise_name: str
     target_range: float
+    default_target_angle: float = 90.0
+    min_target_angle: float = 15.0
+    max_target_angle: float = 180.0
+    is_target_customized: bool = False
+    target_angle_updated_at: Optional[str] = None
     prescribed_sets: int
     prescribed_reps: int
     status: Literal["locked", "unlocked"]
+    laterality: Optional[Literal["LEFT_ONLY", "RIGHT_ONLY", "BILATERAL"]] = None
     completed_sessions_count: int = 0
 
 
@@ -84,12 +126,33 @@ class TherapistDashboardOverviewOutSchema(BaseModel):
     recent_sessions_count: int
 
 
+class CreateTherapistPatientInSchema(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=8, max_length=128)
+    age: int = Field(..., ge=1, le=120)
+    gender: str = Field(..., min_length=1, max_length=40)
+    condition: str = Field(..., min_length=2, max_length=200)
+    phone_number: Optional[str] = Field(None, max_length=40)
+    medical_notes: Optional[str] = Field(None, max_length=2000)
+    emergency_contact: Optional[str] = Field(None, max_length=200)
+    rehabilitation_goals: Optional[str] = Field(None, max_length=2000)
+    preferred_language: Literal["en", "ur"] = "en"
+
+
 class TherapistPatientSummaryOutSchema(BaseModel):
     patient_id: str
     therapist_id: str
     full_name: str
     full_name_ur: Optional[str] = None
     email: str
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    phone_number: Optional[str] = None
+    medical_notes: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    rehabilitation_goals: Optional[str] = None
+    created_at: Optional[str] = None
     condition: str
     care_plan_duration: str
     week_current: int
@@ -126,6 +189,19 @@ class TherapistRepetitionMetricOutSchema(BaseModel):
     temporal_model_used: str = "LSTM"
     timestamp_ms: int = 0
     pose_snapshot: Optional[List[Dict[str, Any]]] = None
+    working_side: Optional[Literal["left", "right", "bilateral"]] = None
+
+
+class BilateralSessionSummarySchema(BaseModel):
+    is_sequential_bilateral: bool = False
+    left_reps: int = 0
+    right_reps: int = 0
+    left_mean_form_score: Optional[float] = None
+    right_mean_form_score: Optional[float] = None
+    completed_sets: int = 0
+    prescribed_sets: int = 0
+    prescribed_reps_per_side: int = 0
+    overall_bilateral_completion_pct: int = 0
 
 
 class TherapistSessionOutSchema(BaseModel):
@@ -144,14 +220,19 @@ class TherapistSessionOutSchema(BaseModel):
     post_session_pain: int = 0
     detected_violations: List[str] = Field(default_factory=list)
     sharing_mode: Literal["video", "report-only"] = "report-only"
+    report_shared: bool = False
     video_consented: bool = False
     video_uri: Optional[str] = None
+    report_pdf_uri: Optional[str] = None
     pose_evidence_uri: Optional[str] = None
     range_of_motion_avg: float = 0.0
     range_of_motion_target: float = 0.0
     scores_by_set: List[float] = Field(default_factory=list)
     assessment_report: Optional[Dict[str, Any]] = None
     therapist_feedback: Optional[str] = None
+    prescribed_laterality: Optional[Literal["LEFT_ONLY", "RIGHT_ONLY", "BILATERAL"]] = None
+    working_side: Optional[Literal["left", "right", "bilateral"]] = None
+    bilateral_summary: Optional[BilateralSessionSummarySchema] = None
 
 
 class TherapistSessionDetailOutSchema(TherapistSessionOutSchema):
@@ -258,6 +339,7 @@ class RepetitionMetricInSchema(BaseModel):
     )
     temporal_model_used: str = "LSTM"
     timestamp_ms: int
+    working_side: Optional[Literal["left", "right", "bilateral"]] = None
 
 
 class CreateSessionInSchema(BaseModel):
@@ -272,6 +354,7 @@ class CreateSessionInSchema(BaseModel):
     repetition_metrics: List[RepetitionMetricInSchema]
     detected_violations: List[Dict[str, Any]] = Field(default_factory=list)
     assessment_report: Optional[Dict[str, Any]] = None
+    working_side: Optional[Literal["left", "right", "bilateral"]] = None
 
 
 class SharePreferenceInSchema(BaseModel):

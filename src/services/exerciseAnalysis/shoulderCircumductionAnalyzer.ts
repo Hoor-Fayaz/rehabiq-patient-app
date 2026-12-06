@@ -33,17 +33,24 @@ export function analyzeShoulderCircumductionFrame(
   frame: NormalizedPoseFrame | null | undefined,
   context: MovementAnalysisContext,
 ): MovementAnalysisResult {
-  const { protocol, recentFrames = [], previousResult } = context;
+  const { protocol, recentFrames = [], previousResult, workingSide } = context;
   const timestampMs = frame?.timestampMs ?? Date.now();
+  if (workingSide !== 'left' && workingSide !== 'right') {
+    return buildUnreliableAnalysisResult(protocol, timestampMs, {
+      trackingStatus: 'insufficient_landmarks',
+      isReliable: false,
+      averageConfidence: 0,
+      missingJoints: [],
+      lowConfidenceJoints: [],
+      minConfidenceUsed: 1,
+    });
+  }
   const requiredJoints: Joint17Name[] = [
+    `${workingSide}_shoulder`,
+    `${workingSide}_elbow`,
+    `${workingSide}_wrist`,
     'left_shoulder',
     'right_shoulder',
-    'left_elbow',
-    'right_elbow',
-    'left_wrist',
-    'right_wrist',
-    'left_hip',
-    'right_hip',
   ];
 
   const reliability = evaluateLandmarkReliability(frame, requiredJoints, protocol);
@@ -52,22 +59,35 @@ export function analyzeShoulderCircumductionFrame(
   }
 
   const joints = frame.joints;
+  const shoulderWidth = Math.max(
+    0.1,
+    computeJointDistance(joints.left_shoulder, joints.right_shoulder),
+  );
+  const effectiveLHip =
+    joints.left_hip && !joints.left_hip.isMissing
+      ? joints.left_hip
+      : { ...joints.left_shoulder, y: Math.min(1, joints.left_shoulder.y + shoulderWidth * 1.45) };
+  const effectiveRHip =
+    joints.right_hip && !joints.right_hip.isMissing
+      ? joints.right_hip
+      : { ...joints.right_shoulder, y: Math.min(1, joints.right_shoulder.y + shoulderWidth * 1.45) };
+
   const leftElev = calculateJointAngleDeg(
-    joints.left_hip,
+    effectiveLHip,
     joints.left_shoulder,
     joints.left_wrist,
   );
   const rightElev = calculateJointAngleDeg(
-    joints.right_hip,
+    effectiveRHip,
     joints.right_shoulder,
     joints.right_wrist,
   );
-  const activeSide: 'left' | 'right' = rightElev > leftElev + 8 ? 'right' : 'left';
+  const activeSide = workingSide;
 
   const torsoLen = Math.max(
-    0.05,
-    (computeJointDistance(joints.left_shoulder, joints.left_hip) +
-      computeJointDistance(joints.right_shoulder, joints.right_hip)) /
+    0.08,
+    (computeJointDistance(joints.left_shoulder, effectiveLHip) +
+      computeJointDistance(joints.right_shoulder, effectiveRHip)) /
       2,
   );
 
@@ -136,7 +156,11 @@ export function analyzeShoulderCircumductionFrame(
     joints[`${activeSide}_elbow`],
     joints[`${activeSide}_wrist`],
   );
-  const armElevationDeg = Math.max(leftElev, rightElev);
+  const armElevationDeg = activeSide === 'left' ? leftElev : rightElev;
+  const effectiveTargetDeg =
+    typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+      ? context.targetAngleDeg
+      : protocol.approved_movement_parameters.target_range_deg ?? 110;
   const displayAngles = [
     {
       key: 'arm_elevation',
@@ -144,8 +168,8 @@ export function analyzeShoulderCircumductionFrame(
       labelUr: 'کندھے کا دائرہ',
       shortLabelEn: 'SH',
       valueDeg: armElevationDeg,
-      targetDeg: 150,
-      targetMinDeg: 60,
+      targetDeg: effectiveTargetDeg,
+      targetMinDeg: Math.min(effectiveTargetDeg, Math.round(effectiveTargetDeg * 0.60)),
       targetMaxDeg: 180,
       anchorJoint: `${activeSide}_shoulder` as Joint17Name,
     },

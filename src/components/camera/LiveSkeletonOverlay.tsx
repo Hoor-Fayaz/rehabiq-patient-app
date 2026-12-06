@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Dimensions, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Line, Rect, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import { COMMON_17_JOINTS, SKELETON_17_BONES } from '../../constants/pose';
 import { RehabIQTheme } from '../../theme';
 import {
@@ -8,8 +8,10 @@ import {
   Joint17Name,
   MovementRuleViolation,
   NormalizedPoseFrame,
+  SupportedLanguage,
 } from '../../types';
 import { CalibratedPoseReference } from '../../services/pose/calibrationService';
+import { computeExerciseJointAngleOverlay } from '../../services/pose/jointAngleOverlay';
 import { mapVideoToScreen } from '../../utils/coordinateMapper';
 import { SkeletonOneEuroFilter } from '../../utils/oneEuroFilter';
 import {
@@ -18,6 +20,15 @@ import {
   isJointHighlighted,
 } from '../../utils/skeletonHighlight';
 import { LiveDisplayAngleMetric } from '../../services/exerciseAnalysis/types';
+
+export interface Rehab246AngleOverlayConfig {
+  exerciseId: number;
+  targetAngleDeg: number;
+  preferredSide?: 'left' | 'right' | 'bilateral';
+  language?: SupportedLanguage;
+  /** Accumulated circular sweep angle (deg) for Shoulder Circumduction (Ex #3). */
+  circumductionSweepDeg?: number;
+}
 
 export interface LiveSkeletonOverlayProps {
   frame: NormalizedPoseFrame | null;
@@ -33,6 +44,8 @@ export interface LiveSkeletonOverlayProps {
   activeViolations?: MovementRuleViolation[];
   /** Optional live biomechanical target angles anchored to MediaPipe/COCO-17 landmarks */
   liveAngles?: LiveDisplayAngleMetric[];
+  /** Optional therapist-defined live angle overlay (active ONLY for REHAB24-6 exercises 6, 7, 9). */
+  angleOverlayConfig?: Rehab246AngleOverlayConfig | null;
 }
 
 function getSideColor(
@@ -79,9 +92,12 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
   isPositionMatched = false,
   activeViolations = [],
   liveAngles = [],
+  angleOverlayConfig = null,
 }) => {
   const filterRef = useRef<SkeletonOneEuroFilter>(new SkeletonOneEuroFilter());
   const prevPersonIdRef = useRef<string | null>(null);
+  const prevTargetReachedRef = useRef<boolean>(false);
+  const prevOverlayKeyRef = useRef<string>('');
 
   const rawHighlights = useMemo(
     () => getAnatomicalViolationHighlights(activeViolations),
@@ -221,6 +237,34 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
     }
     return pts;
   }, [frame, debugMode, width, height, videoAspectRatio]);
+
+  // Physiotherapist-defined joint angle visualization geometry for all 8 supported exercises
+  const angleOverlay = useMemo(() => {
+    if (!angleOverlayConfig || !frame || !smoothedJoints || !screenPoints) {
+      prevTargetReachedRef.current = false;
+      return null;
+    }
+    const overlayKey = `${angleOverlayConfig.exerciseId}:${angleOverlayConfig.targetAngleDeg}:${angleOverlayConfig.preferredSide ?? 'auto'}`;
+    if (prevOverlayKeyRef.current !== overlayKey) {
+      prevOverlayKeyRef.current = overlayKey;
+      prevTargetReachedRef.current = false;
+    }
+    const result = computeExerciseJointAngleOverlay({
+      exerciseId: angleOverlayConfig.exerciseId,
+      frame,
+      smoothedJoints,
+      screenPoints,
+      targetAngleDeg: angleOverlayConfig.targetAngleDeg,
+      preferredSide: angleOverlayConfig.preferredSide,
+      viewportWidth: width,
+      viewportHeight: height,
+      language: angleOverlayConfig.language,
+      previousTargetReached: prevTargetReachedRef.current,
+      circumductionSweepDeg: angleOverlayConfig.circumductionSweepDeg,
+    });
+    prevTargetReachedRef.current = Boolean(result?.isTargetReached);
+    return result;
+  }, [angleOverlayConfig, frame, smoothedJoints, screenPoints, width, height]);
 
   // If no live frame, no ghost reference, and no candidate boxes, render nothing
   if (!frame && !ghostScreenPoints && candidates.length === 0) {
@@ -618,8 +662,8 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
               const dotColor = isRed
                 ? '#EF4444'
                 : joint.isInterpolated
-                ? '#F59E0B'
-                : '#FFFFFF';
+                  ? '#F59E0B'
+                  : '#FFFFFF';
 
               const ringStroke = isRed
                 ? '#FCA5A5'
@@ -644,7 +688,9 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
             })}
 
             {/* Live Target Joint Angle Callouts Anchored Directly on Active Landmarks */}
-            {liveAngles &&
+            {/* (Suppressed while the REHAB24-6 therapist angle arc is active to avoid duplicate labels.) */}
+            {!angleOverlay &&
+              liveAngles &&
               liveAngles.map((metric, idx) => {
                 if (!metric.anchorJoint) return null;
                 const pt = screenPoints[metric.anchorJoint];
@@ -718,6 +764,177 @@ export const LiveSkeletonOverlay: React.FC<LiveSkeletonOverlayProps> = ({
                   </React.Fragment>
                 );
               })}
+
+            {/* ===================================================================== */}
+            {/* Physiotherapist-Defined Live Joint Angle Overlay (REHAB24-6 Ex 6/7/9) */}
+            {/* Renders angle arc, connecting rays, target guide, joint markers & HUD */}
+            {/* ===================================================================== */}
+            {angleOverlay && (() => {
+              const accentColor = !angleOverlay.trackingReliable
+                ? '#F59E0B'
+                : angleOverlay.isTargetReached
+                  ? '#10B981'
+                  : '#38BDF8';
+              const sectorFill = !angleOverlay.trackingReliable
+                ? 'rgba(245, 158, 11, 0.16)'
+                : angleOverlay.isTargetReached
+                  ? 'rgba(16, 185, 129, 0.28)'
+                  : 'rgba(56, 189, 248, 0.22)';
+              const targetGuideColor = angleOverlay.isTargetReached ? '#10B981' : '#FBBF24';
+              const pillW = angleOverlay.isTargetReached ? 124 : 112;
+              const pillH = 38;
+              const pillX = Math.max(
+                8,
+                Math.min(width - pillW - 8, angleOverlay.labelPosition.x - pillW / 2),
+              );
+              const pillY = Math.max(
+                8,
+                Math.min(height - pillH - 8, angleOverlay.labelPosition.y - pillH / 2),
+              );
+
+              return (
+                <React.Fragment key={`rehab246-angle-overlay-${angleOverlay.exerciseId}`}>
+                  {/* Translucent angle wedge fill */}
+                  {Path ? (
+                    <Path
+                      testID="rehab246-angle-sector"
+                      d={angleOverlay.sectorPath}
+                      fill={sectorFill}
+                    />
+                  ) : null}
+
+                  {/* Dashed therapist target guide ray showing how far to move */}
+                  <Line
+                    testID="rehab246-angle-target-guide"
+                    x1={angleOverlay.vertex.x}
+                    y1={angleOverlay.vertex.y}
+                    x2={angleOverlay.targetGuideEnd.x}
+                    y2={angleOverlay.targetGuideEnd.y}
+                    stroke={targetGuideColor}
+                    strokeWidth={2.2}
+                    strokeDasharray="6,4"
+                    strokeOpacity={0.9}
+                    strokeLinecap="round"
+                  />
+
+                  {/* Connecting ray A (vertical reference or proximal limb) */}
+                  <Line
+                    testID="rehab246-angle-ray-a"
+                    x1={angleOverlay.vertex.x}
+                    y1={angleOverlay.vertex.y}
+                    x2={angleOverlay.rayAEnd.x}
+                    y2={angleOverlay.rayAEnd.y}
+                    stroke={accentColor}
+                    strokeWidth={3.4}
+                    strokeDasharray={angleOverlay.isReferenceRayDashed ? '5,4' : undefined}
+                    strokeLinecap="round"
+                    strokeOpacity={0.95}
+                  />
+
+                  {/* Connecting ray B (distal moving limb) */}
+                  <Line
+                    testID="rehab246-angle-ray-b"
+                    x1={angleOverlay.vertex.x}
+                    y1={angleOverlay.vertex.y}
+                    x2={angleOverlay.rayBEnd.x}
+                    y2={angleOverlay.rayBEnd.y}
+                    stroke={accentColor}
+                    strokeWidth={3.8}
+                    strokeLinecap="round"
+                    strokeOpacity={0.98}
+                  />
+
+                  {/* Crisp SVG angle arc */}
+                  {Path ? (
+                    <Path
+                      testID="rehab246-angle-arc"
+                      d={angleOverlay.arcPath}
+                      fill="none"
+                      stroke={accentColor}
+                      strokeWidth={3.4}
+                      strokeLinecap="round"
+                    />
+                  ) : null}
+
+                  {/* Target threshold marker dot along the arc radius */}
+                  <Circle
+                    testID="rehab246-angle-target-tick"
+                    cx={angleOverlay.targetTickPoint.x}
+                    cy={angleOverlay.targetTickPoint.y}
+                    r={4.2}
+                    fill={targetGuideColor}
+                    stroke="#0F172A"
+                    strokeWidth={1.4}
+                  />
+
+                  {/* Highlighted joint markers (outer glow + crisp center) */}
+                  {angleOverlay.markers.map(marker => (
+                    <React.Fragment key={`angle-marker-${marker.joint}`}>
+                      <Circle
+                        cx={marker.x}
+                        cy={marker.y}
+                        r={marker.isVertex ? 11.5 : 8.5}
+                        fill={
+                          angleOverlay.isTargetReached
+                            ? 'rgba(16, 185, 129, 0.28)'
+                            : 'rgba(56, 189, 248, 0.25)'
+                        }
+                      />
+                      <Circle
+                        testID={
+                          marker.isVertex
+                            ? 'rehab246-angle-vertex-marker'
+                            : `rehab246-angle-marker-${marker.joint}`
+                        }
+                        cx={marker.x}
+                        cy={marker.y}
+                        r={marker.isVertex ? 7.2 : 5.6}
+                        fill={accentColor}
+                        stroke="#FFFFFF"
+                        strokeWidth={2.2}
+                      />
+                    </React.Fragment>
+                  ))}
+
+                  {/* Numerical current vs therapist target angle readout pill */}
+                  <Rect
+                    testID="rehab246-angle-label-pill"
+                    x={pillX}
+                    y={pillY}
+                    width={pillW}
+                    height={pillH}
+                    rx={10}
+                    fill={
+                      angleOverlay.isTargetReached
+                        ? 'rgba(6, 78, 59, 0.92)'
+                        : 'rgba(15, 23, 42, 0.88)'
+                    }
+                    stroke={accentColor}
+                    strokeWidth={1.8}
+                  />
+                  <SvgText
+                    testID="rehab246-angle-label-value"
+                    x={pillX + pillW / 2}
+                    y={pillY + 17}
+                    textAnchor="middle"
+                    fill="#FFFFFF"
+                    fontSize="13"
+                    fontWeight="800">
+                    {angleOverlay.labelText}
+                  </SvgText>
+                  <SvgText
+                    testID="rehab246-angle-label-status"
+                    x={pillX + pillW / 2}
+                    y={pillY + 31}
+                    textAnchor="middle"
+                    fill={angleOverlay.isTargetReached ? '#6EE7B7' : '#BAE6FD'}
+                    fontSize="9.5"
+                    fontWeight="700">
+                    {angleOverlay.statusText}
+                  </SvgText>
+                </React.Fragment>
+              );
+            })()}
           </React.Fragment>
         )}
       </Svg>

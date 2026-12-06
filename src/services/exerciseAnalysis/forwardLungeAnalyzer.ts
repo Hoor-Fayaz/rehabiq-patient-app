@@ -13,7 +13,10 @@ import {
   MovementAnalysisResult,
 } from './types';
 
-function computeLungeKinematics(frame: NormalizedPoseFrame): {
+function computeLungeKinematics(
+  frame: NormalizedPoseFrame,
+  workingSide?: 'left' | 'right',
+): {
   frontSide: 'left' | 'right';
   frontKneeInteriorDeg: number;
   backKneeInteriorDeg: number;
@@ -23,50 +26,66 @@ function computeLungeKinematics(frame: NormalizedPoseFrame): {
   strideLengthNorm: number;
   kneeOverToeOffsetNorm: number;
   trunkInclinationDeg: number;
+  workingSide?: 'left' | 'right';
 } {
   const j = frame.joints;
+  const hasJoint = (name: Joint17Name) =>
+    Boolean(j[name] && !j[name].isMissing && j[name].confidence >= 0.3);
 
-  const leftKneeInt = calculateJointAngleDeg(j.left_hip, j.left_knee, j.left_ankle);
-  const rightKneeInt = calculateJointAngleDeg(j.right_hip, j.right_knee, j.right_ankle);
+  const leftLegVisible = hasJoint('left_hip') && hasJoint('left_knee') && hasJoint('left_ankle');
+  const rightLegVisible = hasJoint('right_hip') && hasJoint('right_knee') && hasJoint('right_ankle');
 
-  const leftSh = !j.left_shoulder?.isMissing ? j.left_shoulder : j.right_shoulder;
-  const rightSh = !j.right_shoulder?.isMissing ? j.right_shoulder : j.left_shoulder;
+  const leftKneeInt = leftLegVisible
+    ? calculateJointAngleDeg(j.left_hip, j.left_knee, j.left_ankle)
+    : 180;
+  const rightKneeInt = rightLegVisible
+    ? calculateJointAngleDeg(j.right_hip, j.right_knee, j.right_ankle)
+    : 180;
 
-  const leftHipFlex = Math.max(
-    0,
-    180 - calculateJointAngleDeg(leftSh, j.left_hip, j.left_knee),
-  );
-  const rightHipFlex = Math.max(
-    0,
-    180 - calculateJointAngleDeg(rightSh, j.right_hip, j.right_knee),
-  );
+  const leftSh = hasJoint('left_shoulder') ? j.left_shoulder : j.right_shoulder;
+  const rightSh = hasJoint('right_shoulder') ? j.right_shoulder : j.left_shoulder;
+
+  const leftHipFlex = leftLegVisible
+    ? Math.max(0, 180 - calculateJointAngleDeg(leftSh, j.left_hip, j.left_knee))
+    : 0;
+  const rightHipFlex = rightLegVisible
+    ? Math.max(0, 180 - calculateJointAngleDeg(rightSh, j.right_hip, j.right_knee))
+    : 0;
 
   // View-invariant front leg detection (REHAB24-6 Ex5 unilateral freedom):
-  // The stepping/front leg exhibits greater hip flexion (thigh raised closer to horizontal)
-  // than the trailing/back leg whose thigh points downward toward the floor.
-  let frontSide: 'left' | 'right' = 'left';
-  if (rightHipFlex > leftHipFlex + 6) {
-    frontSide = 'right';
-  } else if (leftHipFlex > rightHipFlex + 6) {
-    frontSide = 'left';
-  } else if (rightKneeInt < leftKneeInt - 4) {
-    frontSide = 'right';
+  // Respects locked workingSide when provided; falls back to visible leg if far leg occluded.
+  let frontSide: 'left' | 'right' = workingSide ?? (leftLegVisible ? 'left' : 'right');
+  if (!workingSide && leftLegVisible && rightLegVisible) {
+    if (rightHipFlex > leftHipFlex + 6) {
+      frontSide = 'right';
+    } else if (leftHipFlex > rightHipFlex + 6) {
+      frontSide = 'left';
+    } else if (rightKneeInt < leftKneeInt - 4) {
+      frontSide = 'right';
+    }
   }
 
   const backSide: 'left' | 'right' = frontSide === 'left' ? 'right' : 'left';
+  const backLegVisible = backSide === 'left' ? leftLegVisible : rightLegVisible;
   const frontKneeInteriorDeg = frontSide === 'left' ? leftKneeInt : rightKneeInt;
-  const backKneeInteriorDeg = backSide === 'left' ? leftKneeInt : rightKneeInt;
+  const backKneeInteriorDeg = backLegVisible
+    ? backSide === 'left' ? leftKneeInt : rightKneeInt
+    : frontKneeInteriorDeg;
   const frontKneeFlexionExcursionDeg = Math.max(0, 180 - frontKneeInteriorDeg);
   const frontHipFlexionDeg = frontSide === 'left' ? leftHipFlex : rightHipFlex;
-  const backHipFlexionDeg = backSide === 'left' ? leftHipFlex : rightHipFlex;
+  const backHipFlexionDeg = backLegVisible
+    ? backSide === 'left' ? leftHipFlex : rightHipFlex
+    : 0;
 
+  const frontHip = j[`${frontSide}_hip`];
+  const backHip = hasJoint(`${backSide}_hip`) ? j[`${backSide}_hip`] : frontHip;
   const midSh = {
     x: 0.5 * (leftSh.x + rightSh.x),
     y: 0.5 * (leftSh.y + rightSh.y),
   };
   const midHip = {
-    x: 0.5 * (j.left_hip.x + j.right_hip.x),
-    y: 0.5 * (j.left_hip.y + j.right_hip.y),
+    x: 0.5 * (frontHip.x + backHip.x),
+    y: 0.5 * (frontHip.y + backHip.y),
   };
   const trunkInclinationDeg = computeVerticalInclinationDeg(midSh, midHip);
 
@@ -74,15 +93,23 @@ function computeLungeKinematics(frame: NormalizedPoseFrame): {
     0.08,
     Math.hypot(midSh.x - midHip.x, midSh.y - midHip.y),
   );
-  const strideLengthNorm = Number(
-    (Math.abs(j.left_ankle.x - j.right_ankle.x) / torsoHeight).toFixed(3),
-  );
+  const strideLengthNorm = backLegVisible
+    ? Number((Math.abs(j.left_ankle.x - j.right_ankle.x) / torsoHeight).toFixed(3))
+    : 0;
 
-  // Measure whether front knee pushes past front ankle in the forward stride direction
+  // Measure whether front knee pushes excessively past front ankle in the forward stride direction.
+  // Use thigh forward vector (frontKnee.x - frontHip.x) when clear so far-leg occlusion or
+  // camera mirroring never flips the stride sign.
   const frontAnkle = j[`${frontSide}_ankle`];
   const backAnkle = j[`${backSide}_ankle`];
   const frontKnee = j[`${frontSide}_knee`];
-  const strideDir = frontAnkle.x >= backAnkle.x ? 1 : -1;
+  const thighDx = frontKnee.x - frontHip.x;
+  const strideDir =
+    Math.abs(thighDx) >= 0.025
+      ? thighDx >= 0 ? 1 : -1
+      : backLegVisible
+        ? frontAnkle.x >= backAnkle.x ? 1 : -1
+        : 1;
   const forwardOverAnkle = ((frontKnee.x - frontAnkle.x) * strideDir) / torsoHeight;
   const kneeOverToeOffsetNorm = Number(Math.max(0, forwardOverAnkle).toFixed(3));
 
@@ -114,18 +141,28 @@ export function analyzeForwardLungeFrame(
   frame: NormalizedPoseFrame | null | undefined,
   context: MovementAnalysisContext,
 ): MovementAnalysisResult {
-  const { protocol, recentFrames = [], previousResult } = context;
+  const { protocol, recentFrames = [], previousResult, workingSide } = context;
+  const lungeWorkingSide = workingSide === 'left' || workingSide === 'right'
+    ? workingSide
+    : undefined;
   const timestampMs = frame?.timestampMs ?? Date.now();
-  const requiredJoints: Joint17Name[] = [
-    'left_hip',
-    'right_hip',
-    'left_knee',
-    'right_knee',
-    'left_ankle',
-    'right_ankle',
-  ];
+  // In side-profile lunges, the far-side trailing ankle/knee can be naturally occluded behind
+  // the front leg. Require the working front leg when locked (or either complete leg when unlocked)
+  // so brief far-leg occlusion never destroys a valid lunge repetition.
+  const leftLegJoints: Joint17Name[] = ['left_hip', 'left_knee', 'left_ankle'];
+  const rightLegJoints: Joint17Name[] = ['right_hip', 'right_knee', 'right_ankle'];
+  const leftRel = evaluateLandmarkReliability(frame, leftLegJoints, protocol);
+  const rightRel = evaluateLandmarkReliability(frame, rightLegJoints, protocol);
 
-  const reliability = evaluateLandmarkReliability(frame, requiredJoints, protocol);
+  const reliability =
+    lungeWorkingSide === 'left'
+      ? leftRel
+      : lungeWorkingSide === 'right'
+        ? rightRel
+        : leftRel.isReliable
+          ? leftRel
+          : rightRel;
+
   if (!reliability.isReliable || !frame) {
     return buildUnreliableAnalysisResult(protocol, timestampMs, reliability);
   }
@@ -145,7 +182,7 @@ export function analyzeForwardLungeFrame(
     });
   }
 
-  const kin = computeLungeKinematics(frame);
+  const kin = computeLungeKinematics(frame, lungeWorkingSide);
 
   const angularVelocity = computeAngularVelocityDegPerSec(
     kin.frontKneeFlexionExcursionDeg,
@@ -164,7 +201,7 @@ export function analyzeForwardLungeFrame(
         !f.joints.right_ankle?.isMissing &&
         (!f.joints.left_shoulder?.isMissing || !f.joints.right_shoulder?.isMissing),
     )
-    .map(f => computeLungeKinematics(f).frontKneeFlexionExcursionDeg);
+    .map(f => computeLungeKinematics(f, lungeWorkingSide).frontKneeFlexionExcursionDeg);
   const smoothness = computeMovementSmoothness(angleSeries);
 
   const prevAngle =
@@ -204,16 +241,22 @@ export function analyzeForwardLungeFrame(
     leftRightAsymmetryDeg: Math.abs(
       kin.frontKneeInteriorDeg - kin.backKneeInteriorDeg,
     ),
-    displayAngles: [
+    displayAngles: (() => {
+      const effectiveTargetDeg =
+        typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+          ? context.targetAngleDeg
+          : protocol.approved_movement_parameters.target_range_deg ?? 95;
+      const targetInteriorDeg = Math.max(55, 180 - effectiveTargetDeg);
+      return [
       {
         key: 'front_knee',
         labelEn: 'Front Knee',
         labelUr: 'سامنے گھٹنا',
         shortLabelEn: 'FK',
         valueDeg: kin.frontKneeInteriorDeg,
-        targetDeg: 90,
-        targetMinDeg: 75,
-        targetMaxDeg: 105,
+        targetDeg: targetInteriorDeg,
+        targetMinDeg: Math.max(50, targetInteriorDeg - 15),
+        targetMaxDeg: Math.min(165, 180 - Math.round(effectiveTargetDeg * 0.85)),
         anchorJoint: `${kin.frontSide}_knee`,
       },
       {
@@ -238,7 +281,8 @@ export function analyzeForwardLungeFrame(
         targetMaxDeg: 15,
         anchorJoint: `${kin.frontSide}_shoulder`,
       },
-    ],
+      ];
+    })(),
     measurements: {
       front_knee_angle_deg: kin.frontKneeInteriorDeg,
       back_knee_angle_deg: kin.backKneeInteriorDeg,
@@ -254,9 +298,11 @@ export function analyzeForwardLungeFrame(
     },
     compensationIndicators: {
       frontSide: kin.frontSide,
+      oppositeHipFlexionDeg: kin.backHipFlexionDeg,
       frontKneeInteriorDeg: kin.frontKneeInteriorDeg,
       backKneeInteriorDeg: kin.backKneeInteriorDeg,
       frontKneeFlexionExcursionDeg: kin.frontKneeFlexionExcursionDeg,
+      frontHipFlexionDeg: kin.frontHipFlexionDeg,
       trunkInclinationDeg: kin.trunkInclinationDeg,
       strideLengthNorm: kin.strideLengthNorm,
       kneeOverToeOffsetNorm: kin.kneeOverToeOffsetNorm,

@@ -44,6 +44,16 @@ class PatientModel(Base):
     email = Column(String, unique=True, nullable=False, index=True)
     password_hash = Column(String, nullable=False)
     preferred_language = Column(String, default="en", nullable=False)
+    age = Column(Integer, nullable=True)
+    gender = Column(String, nullable=True)
+    condition = Column(String, nullable=True)
+    phone_number = Column(String, nullable=True)
+    medical_notes = Column(Text, nullable=True)
+    emergency_contact = Column(String, nullable=True)
+    rehabilitation_goals = Column(Text, nullable=True)
+    created_at = Column(
+        String, default=lambda: datetime.utcnow().isoformat(), nullable=True
+    )
 
     therapist = relationship("TherapistModel", back_populates="patients")
     assignments = relationship(
@@ -80,6 +90,11 @@ class ExerciseAssignmentModel(Base):
     prescribed_sets = Column(Integer, default=3, nullable=False)
     prescribed_reps = Column(Integer, default=12, nullable=False)
     status = Column(String, default="locked", nullable=False)  # 'locked' | 'unlocked'
+    # Nullable for backwards compatibility with assignments predating side prescriptions.
+    laterality = Column(String, nullable=True)  # LEFT_ONLY | RIGHT_ONLY | BILATERAL
+    # Nullable for backwards compatibility with legacy assignments predating custom target angles.
+    custom_target_angle = Column(Float, nullable=True)
+    target_angle_updated_at = Column(String, nullable=True)
 
     patient = relationship("PatientModel", back_populates="assignments")
     exercise = relationship("ExerciseModel", back_populates="assignments")
@@ -102,6 +117,8 @@ class SessionModel(Base):
     detected_violations = Column(JSON, default=list)
     assessment_report = Column(JSON, nullable=True)
     therapist_feedback = Column(Text, nullable=True)
+    prescribed_laterality = Column(String, nullable=True)
+    working_side = Column(String, nullable=True)
 
     assignment = relationship(
         "ExerciseAssignmentModel", back_populates="sessions"
@@ -131,6 +148,7 @@ class RepetitionMetricModel(Base):
     temporal_classification = Column(String, default="unavailable")
     temporal_model_used = Column(String, default="LSTM")
     timestamp_ms = Column(Integer, default=0)
+    working_side = Column(String, nullable=True)
 
     session = relationship("SessionModel", back_populates="repetition_metrics")
 

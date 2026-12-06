@@ -21,14 +21,26 @@ function computeForearmOutwardAngleDeg(
   const el = frame.joints[`${side}_elbow`];
   const wr = frame.joints[`${side}_wrist`];
   const sh = frame.joints[`${side}_shoulder`];
+  const otherSh = frame.joints[side === 'left' ? 'right_shoulder' : 'left_shoulder'];
   const forearmLen = Math.max(1e-4, computeJointDistance(el, wr));
-  // Horizontal outward excursion of wrist relative to elbow in frontal/oblique view
-  const outwardDx = side === 'left' ? wr.x - el.x : el.x - wr.x;
-  const clamped = Math.max(-1, Math.min(1, outwardDx / forearmLen));
+  const upperArmLen = computeJointDistance(sh, el);
+  // In a real 2D frontal camera, a 90°-flexed forearm pointing forward toward the camera is
+  // foreshortened (small 2D forearmLen). Floor the denominator by expected forearm length (~0.78 * upperArm)
+  // so small horizontal noise at rest does not produce a false 90° reading.
+  const effectiveForearmLen = Math.max(forearmLen, upperArmLen * 0.78, 0.08);
+  // Determine outward lateral direction from torso midline through active shoulder
+  // so both mirrored (front camera) and unmirrored frontal views evaluate outward rotation accurately.
+  let outwardSign = side === 'left' ? 1 : -1;
+  if (otherSh && !otherSh.isMissing) {
+    const midShoulderX = (sh.x + otherSh.x) / 2;
+    if (Math.abs(sh.x - midShoulderX) > 0.01) {
+      outwardSign = sh.x > midShoulderX ? 1 : -1;
+    }
+  }
+  const outwardDx = (wr.x - el.x) * outwardSign;
+  const clamped = Math.max(-1, Math.min(1, outwardDx / effectiveForearmLen));
   const deg = Math.round((Math.asin(clamped) * 180) / Math.PI);
-  // Ensure angle is non-negative excursion from midline when rotating outward
-  const shoulderElAngle = calculateJointAngleDeg(sh, el, wr);
-  return Number.isFinite(deg) ? Math.max(0, deg) : Math.max(0, 90 - Math.abs(90 - shoulderElAngle));
+  return Number.isFinite(deg) ? Math.max(0, deg) : 0;
 }
 
 /**
@@ -40,7 +52,7 @@ export function analyzeShoulderExternalRotationFrame(
   frame: NormalizedPoseFrame | null | undefined,
   context: MovementAnalysisContext,
 ): MovementAnalysisResult {
-  const { protocol, recentFrames = [], previousResult } = context;
+  const { protocol, recentFrames = [], previousResult, workingSide } = context;
   const timestampMs = frame?.timestampMs ?? Date.now();
   const requiredJoints: Joint17Name[] = [
     'left_shoulder',
@@ -49,8 +61,6 @@ export function analyzeShoulderExternalRotationFrame(
     'right_elbow',
     'left_wrist',
     'right_wrist',
-    'left_hip',
-    'right_hip',
   ];
 
   const reliability = evaluateLandmarkReliability(frame, requiredJoints, protocol);
@@ -62,9 +72,18 @@ export function analyzeShoulderExternalRotationFrame(
   const leftRot = computeForearmOutwardAngleDeg(frame, 'left');
   const rightRot = computeForearmOutwardAngleDeg(frame, 'right');
 
-  let activeSide: 'left' | 'right' | 'bilateral' = 'left';
+  let activeSide: 'left' | 'right' | 'bilateral' = workingSide ?? 'left';
   let primaryAngleDeg = leftRot;
-  if (rightRot > leftRot + 6) {
+  if (workingSide === 'bilateral') {
+    activeSide = 'bilateral';
+    primaryAngleDeg = Math.round((leftRot + rightRot) / 2);
+  } else if (workingSide === 'right') {
+    activeSide = 'right';
+    primaryAngleDeg = rightRot;
+  } else if (workingSide === 'left') {
+    activeSide = 'left';
+    primaryAngleDeg = leftRot;
+  } else if (rightRot > leftRot + 6) {
     activeSide = 'right';
     primaryAngleDeg = rightRot;
   } else if (
@@ -84,9 +103,16 @@ export function analyzeShoulderExternalRotationFrame(
   const hip = joints[`${sideForMetrics}_hip`];
 
   const elbowFlexionAngleDeg = calculateJointAngleDeg(sh, el, wr);
-  const torsoLen = Math.max(0.05, computeJointDistance(sh, hip));
+  const shoulderWidth = Math.max(
+    0.1,
+    computeJointDistance(joints.left_shoulder, joints.right_shoulder),
+  );
+  const hasHip = Boolean(hip && !hip.isMissing);
+  const torsoLen = hasHip
+    ? Math.max(0.05, computeJointDistance(sh, hip))
+    : Math.max(0.14, shoulderWidth * 1.45);
   // Lateral drift of elbow away from the shoulder-hip trunk line (normalized by torso length)
-  const trunkLineX = (sh.x + hip.x) / 2;
+  const trunkLineX = hasHip ? (sh.x + hip.x) / 2 : sh.x;
   const elbowTrunkDriftNorm = Number(
     (Math.abs(el.x - trunkLineX) / torsoLen).toFixed(3),
   );
@@ -122,6 +148,10 @@ export function analyzeShoulderExternalRotationFrame(
     movementPhase = 'HOLD';
   }
 
+  const effectiveTargetDeg =
+    typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+      ? context.targetAngleDeg
+      : protocol.approved_movement_parameters.target_range_deg ?? 60;
   const displayAngles = [
     {
       key: 'external_rotation',
@@ -129,9 +159,9 @@ export function analyzeShoulderExternalRotationFrame(
       labelUr: 'بیرونی گردش',
       shortLabelEn: 'ROT',
       valueDeg: primaryAngleDeg,
-      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 55,
-      targetMinDeg: 35,
-      targetMaxDeg: 75,
+      targetDeg: effectiveTargetDeg,
+      targetMinDeg: Math.min(effectiveTargetDeg, Math.round(effectiveTargetDeg * 0.60)),
+      targetMaxDeg: Math.min(110, effectiveTargetDeg + 20),
       anchorJoint: `${sideForMetrics}_wrist` as Joint17Name,
     },
     {

@@ -10,7 +10,7 @@ import os
 import re
 import uuid
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import jwt
@@ -37,7 +37,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func
 from sqlalchemy.orm import Session, sessionmaker
 
 from .models import (
@@ -67,10 +67,12 @@ from .schemas import (
     SharePreferenceInSchema,
     TherapistOutSchema,
     TherapistDashboardOverviewOutSchema,
+    CreateTherapistPatientInSchema,
     TherapistPatientSummaryOutSchema,
     TherapistPatientDetailOutSchema,
     CreateAssignmentInSchema,
     UpdateAssignmentInSchema,
+    UpdateTargetAngleInSchema,
     TherapistAssignmentOutSchema,
     TherapistRepetitionMetricOutSchema,
     TherapistSessionFeedbackInSchema,
@@ -99,11 +101,53 @@ from .speech_service import (
     get_default_voice_name,
 )
 from .coach_assistant import generate_coach_response
-from .migrations import upgrade_mobiphysio_schema
+from .exercise_config import (
+    SUPPORTED_EXERCISE_IDS,
+    get_exercise_target_config,
+    is_supported_exercise,
+    resolve_effective_target_angle,
+    validate_exercise_target_angle,
+)
+from .migrations import (
+    upgrade_laterality_schema,
+    upgrade_mobiphysio_schema,
+    upgrade_target_angle_schema,
+)
 from .mobiphysio_v2_service import mobiphysio_v2_backend_service
 from .rehab246_service import rehab246_backend_service
 from .stage1_exercise_service import stage1_exercise_backend_service
 from .security import hash_password, verify_password, needs_rehash
+
+def _load_backend_dotenv() -> None:
+    """
+    Loads key=value pairs from `backend/.env` using `os.environ.setdefault` so
+    REHABIQ_JWT_SECRET and DATABASE_URL remain consistent across restarts regardless
+    of working directory, while preserving any explicitly injected environment variables.
+    """
+    env_path = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", ".env")
+    )
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as env_file:
+            for raw_line in env_file:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                if key:
+                    os.environ.setdefault(key, val)
+    except OSError:
+        # Best effort: never crash startup if .env cannot be read
+        pass
+
+
+_load_backend_dotenv()
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "sqlite:///./rehabiq_local.db"
@@ -225,6 +269,24 @@ async def post_onnx_report(request: Request):
     return {"status": "ok", "saved_to": report_path}
 
 
+@app.post("/api/v1/debug/rep-telemetry")
+async def post_rep_telemetry(request: Request):
+    """Temporary dev telemetry receiver for live iPhone repetition counter diagnostics."""
+    d = await request.json()
+    print(
+        f"[REP-TEL] EX#{d.get('exerciseId')} QG={d.get('qualityGateReady')}({str(d.get('qualityGateReason',''))[:28]}) "
+        f"Rel={d.get('frameReliable')} Conf={d.get('poseAvgConfidence')} Start={d.get('startPositionValid')} "
+        f"Ph={d.get('phase')} Ang={d.get('measuredAngleDeg')} Pk={d.get('peakAngleDeg')}/{d.get('peakThresholdDeg')} "
+        f"Dir={d.get('movementDirection')} Side={d.get('activeSide')} Elb={d.get('elbowAngleDeg')} Trk={d.get('trunkInclinationDeg')} "
+        f"Swp={d.get('accumulatedSweepDeg')}/E={d.get('elbowSweepDeg')} Q={d.get('quadrantsVisited')} C={d.get('circularityRatio')} "
+        f"Rej={d.get('validatorRejectionReason')} St={d.get('attemptState')} VPk={d.get('validPeakObserved')} Rev={d.get('directionReversals')} "
+        f"Rep={d.get('completedRepCount')}(UI={d.get('uiRepCount')}) Ret={d.get('rejectedCount')} {d.get('jointCoords','')}"
+        + (f" EVENT={d.get('completedEvent')}" if d.get('completedEvent') else ""),
+        flush=True,
+    )
+    return {"status": "ok"}
+
+
 FIXED_12_EXERCISES_SEED = [
     (
         1,
@@ -276,7 +338,7 @@ FIXED_12_EXERCISES_SEED = [
         "Leg Abduction",
         "Hip and lower limb",
         "Frontal",
-        45.0,
+        50.0,
         "Frontal; include pelvis and both legs/feet.",
         "سامنے کا منظر؛ کولہے اور دونوں ٹانگیں/پاؤں فریم میں رکھیں۔",
     ),
@@ -534,7 +596,10 @@ def seed_initial_database(db: Session) -> None:
 @app.on_event("startup")
 def on_startup() -> None:
     Base.metadata.create_all(bind=engine)
-    upgrade_mobiphysio_schema(engine)
+    if REHABIQ_ENV not in ("production", "prod"):
+        upgrade_mobiphysio_schema(engine)
+        upgrade_laterality_schema(engine)
+        upgrade_target_angle_schema(engine)
     db = SessionLocal()
     try:
         seed_initial_database(db)
@@ -627,10 +692,12 @@ def login_user(payload: LoginRequestSchema, db: Session = Depends(get_db)):
             patient.password_hash = hash_password(payload.password)
             db.commit()
 
+        now_utc = datetime.now(timezone.utc)
         token_payload = {
             "sub": patient.patient_id,
             "role": "patient",
-            "exp": datetime.utcnow() + timedelta(hours=24),
+            "iat": now_utc,
+            "exp": now_utc + timedelta(hours=24),
         }
         token = jwt.encode(token_payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -674,10 +741,12 @@ def login_user(payload: LoginRequestSchema, db: Session = Depends(get_db)):
             therapist.password_hash = hash_password(payload.password)
             db.commit()
 
+        now_utc = datetime.now(timezone.utc)
         token_payload = {
             "sub": therapist.therapist_id,
             "role": "therapist",
-            "exp": datetime.utcnow() + timedelta(hours=24),
+            "iat": now_utc,
+            "exp": now_utc + timedelta(hours=24),
         }
         token = jwt.encode(token_payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -782,14 +851,17 @@ def _calculate_patient_summary(patient: PatientModel, db: Session) -> dict:
     else:
         last_activity = "No sessions recorded"
 
-    # Infer clinical condition from assignments if available
-    condition = "Rehabilitation Care Plan"
-    if any(a.exercise_id in (1, 2, 3, 4) for a in assignments if a.status == "unlocked"):
-        condition = "Shoulder & Upper Limb Rehabilitation"
-    elif any(a.exercise_id in (5, 6, 7, 8, 9) for a in assignments if a.status == "unlocked"):
-        condition = "ACL / Lower Limb Recovery"
-    elif any(a.exercise_id in (10, 11, 12) for a in assignments if a.status == "unlocked"):
-        condition = "Lumbar Spine Rehabilitation"
+    # Use explicit registered condition if present; otherwise infer from unlocked assignments
+    if patient.condition and patient.condition.strip():
+        condition = patient.condition.strip()
+    else:
+        condition = "Rehabilitation Care Plan"
+        if any(a.exercise_id in (1, 2, 3, 4) for a in assignments if a.status == "unlocked"):
+            condition = "Shoulder & Upper Limb Rehabilitation"
+        elif any(a.exercise_id in (5, 6, 7, 8, 9) for a in assignments if a.status == "unlocked"):
+            condition = "ACL / Lower Limb Recovery"
+        elif any(a.exercise_id in (10, 11, 12) for a in assignments if a.status == "unlocked"):
+            condition = "Lumbar Spine Rehabilitation"
 
     total_reps = sum(s.rep_count for s in sessions)
 
@@ -799,6 +871,13 @@ def _calculate_patient_summary(patient: PatientModel, db: Session) -> dict:
         "full_name": patient.full_name,
         "full_name_ur": patient.full_name_ur,
         "email": patient.email,
+        "age": patient.age,
+        "gender": patient.gender,
+        "phone_number": patient.phone_number,
+        "medical_notes": patient.medical_notes,
+        "emergency_contact": patient.emergency_contact,
+        "rehabilitation_goals": patient.rehabilitation_goals,
+        "created_at": patient.created_at,
         "condition": condition,
         "care_plan_duration": "12 weeks",
         "week_current": min(max(sessions_completed // 2 + 1, 1), 12),
@@ -814,9 +893,13 @@ def _calculate_patient_summary(patient: PatientModel, db: Session) -> dict:
         "last_activity": last_activity,
         "score_trend": score_trend,
         "notes": (
-            f"Care plan supervised by {patient.therapist.full_name}"
-            if patient.therapist
-            else None
+            patient.medical_notes
+            if patient.medical_notes
+            else (
+                f"Care plan supervised by {patient.therapist.full_name}"
+                if patient.therapist
+                else None
+            )
         ),
         "assignments_count": len(assignments),
         "unlocked_assignments_count": unlocked_count,
@@ -871,6 +954,90 @@ def get_therapist_dashboard_overview(
     )
 
 
+@app.post(
+    "/api/v1/therapist/patients",
+    response_model=TherapistPatientDetailOutSchema,
+    status_code=status.HTTP_201_CREATED,
+)
+def register_therapist_patient(
+    payload: CreateTherapistPatientInSchema,
+    therapist: TherapistModel = Depends(get_current_therapist),
+    db: Session = Depends(get_db),
+):
+    """
+    Allows an authenticated physiotherapist to independently register a new patient.
+    Ownership (therapist_id) is strictly bound to the authenticated therapist token.
+    Password is stored using bcrypt; no exercises are auto-assigned.
+    """
+    full_name_clean = payload.full_name.strip()
+    if len(full_name_clean) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Full name must contain at least 2 characters.",
+        )
+
+    email_norm = payload.email.strip().lower()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email_norm):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Please provide a valid email address.",
+        )
+
+    condition_clean = payload.condition.strip()
+    if len(condition_clean) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Primary rehabilitation condition is required.",
+        )
+
+    gender_clean = payload.gender.strip()
+    if not gender_clean:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Gender is required.",
+        )
+
+    # Check email uniqueness across both patients and therapists (case-insensitive)
+    existing_patient = (
+        db.query(PatientModel)
+        .filter(func.lower(PatientModel.email) == email_norm)
+        .first()
+    )
+    existing_therapist = (
+        db.query(TherapistModel)
+        .filter(func.lower(TherapistModel.login_email) == email_norm)
+        .first()
+    )
+    if existing_patient or existing_therapist:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user account with this email address already exists.",
+        )
+
+    new_patient = PatientModel(
+        patient_id=f"patient-{uuid.uuid4().hex[:10]}",
+        therapist_id=therapist.therapist_id,
+        full_name=full_name_clean,
+        email=email_norm,
+        password_hash=hash_password(payload.password),
+        preferred_language=payload.preferred_language,
+        age=payload.age,
+        gender=gender_clean,
+        condition=condition_clean,
+        phone_number=payload.phone_number.strip() if payload.phone_number and payload.phone_number.strip() else None,
+        medical_notes=payload.medical_notes.strip() if payload.medical_notes and payload.medical_notes.strip() else None,
+        emergency_contact=payload.emergency_contact.strip() if payload.emergency_contact and payload.emergency_contact.strip() else None,
+        rehabilitation_goals=payload.rehabilitation_goals.strip() if payload.rehabilitation_goals and payload.rehabilitation_goals.strip() else None,
+        created_at=datetime.utcnow().isoformat(),
+    )
+    db.add(new_patient)
+    db.commit()
+    db.refresh(new_patient)
+
+    summary = _calculate_patient_summary(new_patient, db)
+    return TherapistPatientDetailOutSchema(**summary)
+
+
 @app.get(
     "/api/v1/therapist/patients",
     response_model=List[TherapistPatientSummaryOutSchema],
@@ -889,6 +1056,7 @@ def get_therapist_patients(
             (PatientModel.full_name.ilike(s_term))
             | (PatientModel.email.ilike(s_term))
             | (PatientModel.patient_id.ilike(s_term))
+            | (PatientModel.condition.ilike(s_term))
         )
     patients = query.all()
     summaries = [_calculate_patient_summary(p, db) for p in patients]
@@ -940,6 +1108,212 @@ def get_therapist_patient_detail(
 # SECTION: THERAPIST EXERCISE ASSIGNMENTS & LOCK/UNLOCK CONTROLS (STAGE 3)
 # ==============================================================================
 
+_INHERENTLY_BILATERAL_EXERCISES = {1, 4, 7, 10, 11, 12}
+
+
+def _validate_assignment_laterality(exercise_id: int, laterality: Optional[str]) -> None:
+    # The current approved library defines these movements as bilateral; a one-side
+    # therapist prescription would contradict their existing protocol definitions.
+    if exercise_id in _INHERENTLY_BILATERAL_EXERCISES and laterality not in (None, "BILATERAL"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This exercise is defined as bilateral and must use BILATERAL laterality.",
+        )
+
+
+def _validate_session_working_side(
+    exercise_id: int,
+    prescribed_laterality: Optional[str],
+    working_side: Optional[str],
+    metric_sides: List[Optional[str]],
+) -> None:
+    expected_side = {"LEFT_ONLY": "left", "RIGHT_ONLY": "right"}.get(
+        prescribed_laterality
+    )
+    if expected_side and working_side != expected_side:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"This assignment is restricted to the {expected_side.upper()} side.",
+        )
+    if exercise_id in _INHERENTLY_BILATERAL_EXERCISES and working_side not in (None, "bilateral"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This exercise must be evaluated bilaterally.",
+        )
+    if working_side == "bilateral":
+        # Sequential bilateral sessions record per-rep working_side as "left" or "right"
+        # (or "bilateral" for inherently bilateral exercises).
+        if any(side is not None and side not in ("left", "right", "bilateral") for side in metric_sides):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Repetition metrics in a bilateral session must specify left, right, or bilateral.",
+            )
+    elif any(side is not None and side != working_side for side in metric_sides):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Every repetition metric must use the session's locked working side.",
+        )
+
+
+def _compute_bilateral_summary(
+    reps: List[Any],
+    assignment: Optional[ExerciseAssignmentModel],
+    session_working_side: Optional[str],
+    session_sets_completed: int,
+    session_rep_count: int,
+) -> Dict[str, Any]:
+    """
+    Computes per-side repetition counts, form scores, completed bilateral sets,
+    and overall bilateral completion percentage without requiring schema changes.
+    Backwards compatible with legacy and LEFT_ONLY/RIGHT_ONLY sessions.
+    """
+    prescribed_sets = int(assignment.prescribed_sets) if assignment else max(1, session_sets_completed)
+    prescribed_reps = int(assignment.prescribed_reps) if assignment else 12
+    exercise_id = int(assignment.exercise_id) if assignment else 0
+
+    left_metrics = [m for m in reps if (getattr(m, "working_side", None) or (m.get("working_side") if isinstance(m, dict) else None)) == "left"]
+    right_metrics = [m for m in reps if (getattr(m, "working_side", None) or (m.get("working_side") if isinstance(m, dict) else None)) == "right"]
+
+    def _score_val(m: Any) -> Optional[float]:
+        v = m.get("form_score") if isinstance(m, dict) else getattr(m, "form_score", None)
+        return float(v) if isinstance(v, (int, float)) else None
+
+    def _set_no(m: Any) -> int:
+        v = m.get("set_no") if isinstance(m, dict) else getattr(m, "set_no", 1)
+        return int(v) if isinstance(v, int) else 1
+
+    left_scores = [s for s in (_score_val(m) for m in left_metrics) if s is not None]
+    right_scores = [s for s in (_score_val(m) for m in right_metrics) if s is not None]
+    left_mean = round(sum(left_scores) / len(left_scores), 1) if left_scores else None
+    right_mean = round(sum(right_scores) / len(right_scores), 1) if right_scores else None
+
+    is_sequential_bilateral = (
+        session_working_side == "bilateral"
+        and exercise_id not in _INHERENTLY_BILATERAL_EXERCISES
+    ) or (len(left_metrics) > 0 and len(right_metrics) > 0)
+
+    if is_sequential_bilateral:
+        left_by_set: Dict[int, int] = {}
+        right_by_set: Dict[int, int] = {}
+        for m in left_metrics:
+            sn = _set_no(m)
+            left_by_set[sn] = left_by_set.get(sn, 0) + 1
+        for m in right_metrics:
+            sn = _set_no(m)
+            right_by_set[sn] = right_by_set.get(sn, 0) + 1
+        all_sets = set(left_by_set.keys()) | set(right_by_set.keys())
+        completed_sets = sum(
+            1
+            for sn in all_sets
+            if left_by_set.get(sn, 0) >= prescribed_reps
+            and right_by_set.get(sn, 0) >= prescribed_reps
+        )
+        total_target_reps = max(1, prescribed_sets * prescribed_reps * 2)
+        completion_pct = min(
+            100,
+            round(((len(left_metrics) + len(right_metrics)) / total_target_reps) * 100),
+        )
+    else:
+        completed_sets = int(session_sets_completed)
+        total_target_reps = max(1, prescribed_sets * prescribed_reps)
+        completion_pct = min(
+            100,
+            round((int(session_rep_count) / total_target_reps) * 100),
+        )
+
+    return {
+        "is_sequential_bilateral": is_sequential_bilateral,
+        "left_reps": len(left_metrics),
+        "right_reps": len(right_metrics),
+        "left_mean_form_score": left_mean,
+        "right_mean_form_score": right_mean,
+        "completed_sets": completed_sets,
+        "prescribed_sets": prescribed_sets,
+        "prescribed_reps_per_side": prescribed_reps,
+        "overall_bilateral_completion_pct": completion_pct,
+    }
+
+
+def _normalize_assignment_laterality(
+    exercise_id: int, raw_laterality: Optional[str]
+) -> Optional[str]:
+    if exercise_id in _INHERENTLY_BILATERAL_EXERCISES:
+        return "BILATERAL"
+    if not raw_laterality:
+        return None
+    upper = str(raw_laterality).strip().upper()
+    if upper in ("LEFT", "LEFT_ONLY", "LEFT_SIDE", "LEFT (UNILATERAL)"):
+        return "LEFT_ONLY"
+    if upper in ("RIGHT", "RIGHT_ONLY", "RIGHT_SIDE", "RIGHT (UNILATERAL)"):
+        return "RIGHT_ONLY"
+    if upper in ("BOTH", "BOTH_SIDES", "BILATERAL", "BOTH (BILATERAL)"):
+        return "BILATERAL"
+    return None
+
+
+def _serialize_therapist_assignment(
+    assignment: ExerciseAssignmentModel,
+    completed_sessions: int = 0,
+    exercise_name: Optional[str] = None,
+) -> TherapistAssignmentOutSchema:
+    resolved = resolve_effective_target_angle(
+        assignment.exercise_id,
+        assignment.target_range,
+        getattr(assignment, "custom_target_angle", None),
+    )
+    resolved_name = (
+        exercise_name
+        or (assignment.exercise.name if assignment.exercise else None)
+        or (get_exercise_target_config(assignment.exercise_id) or {}).get("name")
+        or f"Exercise #{assignment.exercise_id}"
+    )
+    return TherapistAssignmentOutSchema(
+        assignment_id=assignment.assignment_id,
+        patient_id=assignment.patient_id,
+        exercise_id=assignment.exercise_id,
+        exercise_name=resolved_name,
+        target_range=resolved["effective_target_angle"],
+        default_target_angle=resolved["default_target_angle"],
+        min_target_angle=resolved["min_target_angle"],
+        max_target_angle=resolved["max_target_angle"],
+        is_target_customized=resolved["is_target_customized"],
+        target_angle_updated_at=getattr(assignment, "target_angle_updated_at", None),
+        prescribed_sets=assignment.prescribed_sets,
+        prescribed_reps=assignment.prescribed_reps,
+        status=assignment.status,
+        laterality=_normalize_assignment_laterality(
+            assignment.exercise_id, assignment.laterality
+        ),
+        completed_sessions_count=completed_sessions,
+    )
+
+
+def _serialize_patient_assignment(
+    assignment: ExerciseAssignmentModel,
+) -> ExerciseAssignmentOutSchema:
+    resolved = resolve_effective_target_angle(
+        assignment.exercise_id,
+        assignment.target_range,
+        getattr(assignment, "custom_target_angle", None),
+    )
+    return ExerciseAssignmentOutSchema(
+        assignment_id=assignment.assignment_id,
+        patient_id=assignment.patient_id,
+        exercise_id=assignment.exercise_id,
+        target_range=resolved["effective_target_angle"],
+        default_target_angle=resolved["default_target_angle"],
+        min_target_angle=resolved["min_target_angle"],
+        max_target_angle=resolved["max_target_angle"],
+        is_target_customized=resolved["is_target_customized"],
+        target_angle_updated_at=getattr(assignment, "target_angle_updated_at", None),
+        prescribed_sets=assignment.prescribed_sets,
+        prescribed_reps=assignment.prescribed_reps,
+        status=assignment.status,  # type: ignore[arg-type]
+        laterality=_normalize_assignment_laterality(
+            assignment.exercise_id, assignment.laterality
+        ),
+    )
+
 
 @app.get(
     "/api/v1/therapist/patients/{patient_id}/assignments",
@@ -947,10 +1321,13 @@ def get_therapist_patient_detail(
 )
 def get_therapist_patient_assignments(
     patient_id: str,
+    response: Response,
     therapist: TherapistModel = Depends(get_current_therapist),
     db: Session = Depends(get_db),
 ):
-    """Retrieves all exercise assignments for a therapist-owned patient."""
+    """Retrieves all supported exercise assignments for a therapist-owned patient."""
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
     patient = (
         db.query(PatientModel)
         .filter_by(patient_id=patient_id)
@@ -969,7 +1346,10 @@ def get_therapist_patient_assignments(
 
     assignments = (
         db.query(ExerciseAssignmentModel)
-        .filter_by(patient_id=patient_id)
+        .filter(
+            ExerciseAssignmentModel.patient_id == patient_id,
+            ExerciseAssignmentModel.exercise_id.in_(SUPPORTED_EXERCISE_IDS),
+        )
         .order_by(ExerciseAssignmentModel.exercise_id.asc())
         .all()
     )
@@ -979,19 +1359,7 @@ def get_therapist_patient_assignments(
         completed_sessions = (
             db.query(SessionModel).filter_by(assignment_id=a.assignment_id).count()
         )
-        result.append(
-            TherapistAssignmentOutSchema(
-                assignment_id=a.assignment_id,
-                patient_id=a.patient_id,
-                exercise_id=a.exercise_id,
-                exercise_name=a.exercise.name if a.exercise else f"Exercise #{a.exercise_id}",
-                target_range=a.target_range,
-                prescribed_sets=a.prescribed_sets,
-                prescribed_reps=a.prescribed_reps,
-                status=a.status,
-                completed_sessions_count=completed_sessions,
-            )
-        )
+        result.append(_serialize_therapist_assignment(a, completed_sessions))
     return result
 
 
@@ -1007,7 +1375,8 @@ def create_therapist_patient_assignment(
     db: Session = Depends(get_db),
 ):
     """
-    Assigns an approved exercise to an authorized patient.
+    Assigns one of the 8 supported exercises to an authorized patient with an
+    exercise-specific validated target angle.
     Enforces uniqueness: rejects duplicate assignments with 409 Conflict.
     """
     patient = db.query(PatientModel).filter_by(patient_id=patient_id).first()
@@ -1022,11 +1391,20 @@ def create_therapist_patient_assignment(
             detail="Access denied: patient belongs to another clinician",
         )
 
+    if not is_supported_exercise(payload.exercise_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Exercise ID {payload.exercise_id} is not supported. "
+                f"Supported exercises are: {list(SUPPORTED_EXERCISE_IDS)}."
+            ),
+        )
+
     exercise = db.query(ExerciseModel).filter_by(exercise_id=payload.exercise_id).first()
     if not exercise:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid exercise ID {payload.exercise_id}. Must belong to the 12 approved exercises.",
+            detail=f"Invalid exercise ID {payload.exercise_id}. Must belong to the 8 supported exercises.",
         )
 
     existing = (
@@ -1040,30 +1418,44 @@ def create_therapist_patient_assignment(
             detail=f"Exercise #{payload.exercise_id} ({exercise.name}) is already assigned to this patient (assignment_id: {existing.assignment_id}). Use PUT to update.",
         )
 
+    _validate_assignment_laterality(payload.exercise_id, payload.laterality)
+
+    cfg = get_exercise_target_config(payload.exercise_id)
+    default_target = float(cfg["default_target_angle"]) if cfg else float(exercise.default_target_range)
+    if payload.target_range is None:
+        validated_target = default_target
+    else:
+        try:
+            validated_target = validate_exercise_target_angle(
+                payload.exercise_id, payload.target_range
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            )
+
+    is_custom = abs(validated_target - default_target) > 1e-6
+    now_iso = datetime.utcnow().isoformat() + "Z"
     assignment_id = f"assign-{patient_id}-{payload.exercise_id:02d}-{uuid.uuid4().hex[:4]}"
     new_assignment = ExerciseAssignmentModel(
         assignment_id=assignment_id,
         patient_id=patient_id,
         exercise_id=payload.exercise_id,
-        target_range=payload.target_range,
+        target_range=validated_target,
+        custom_target_angle=validated_target if is_custom else None,
+        target_angle_updated_at=now_iso if is_custom else None,
         prescribed_sets=payload.prescribed_sets,
         prescribed_reps=payload.prescribed_reps,
         status="unlocked",
+        laterality=payload.laterality,
     )
     db.add(new_assignment)
     db.commit()
     db.refresh(new_assignment)
 
-    return TherapistAssignmentOutSchema(
-        assignment_id=new_assignment.assignment_id,
-        patient_id=new_assignment.patient_id,
-        exercise_id=new_assignment.exercise_id,
-        exercise_name=exercise.name,
-        target_range=new_assignment.target_range,
-        prescribed_sets=new_assignment.prescribed_sets,
-        prescribed_reps=new_assignment.prescribed_reps,
-        status=new_assignment.status,
-        completed_sessions_count=0,
+    return _serialize_therapist_assignment(
+        new_assignment, completed_sessions=0, exercise_name=exercise.name
     )
 
 
@@ -1078,8 +1470,8 @@ def update_therapist_assignment(
     db: Session = Depends(get_db),
 ):
     """
-    Updates prescription values or locking status of an existing assignment.
-    Does not modify or delete historical session records.
+    Updates prescription values (including target angle) or locking status of
+    an existing assignment. Does not modify or delete historical session records.
     """
     assignment = (
         db.query(ExerciseAssignmentModel)
@@ -1099,14 +1491,33 @@ def update_therapist_assignment(
             detail="Access denied: assignment belongs to another clinician's patient",
         )
 
-    if payload.target_range is not None:
-        assignment.target_range = payload.target_range
+    if "target_range" in payload.__fields_set__:
+        try:
+            validated_target = validate_exercise_target_angle(
+                assignment.exercise_id, payload.target_range
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            )
+        cfg = get_exercise_target_config(assignment.exercise_id)
+        default_target = float(cfg["default_target_angle"]) if cfg else validated_target
+        assignment.target_range = validated_target
+        assignment.custom_target_angle = (
+            validated_target if abs(validated_target - default_target) > 1e-6 else None
+        )
+        assignment.target_angle_updated_at = datetime.utcnow().isoformat() + "Z"
+
     if payload.prescribed_sets is not None:
         assignment.prescribed_sets = payload.prescribed_sets
     if payload.prescribed_reps is not None:
         assignment.prescribed_reps = payload.prescribed_reps
     if payload.status is not None:
         assignment.status = payload.status
+    if "laterality" in payload.__fields_set__:
+        _validate_assignment_laterality(assignment.exercise_id, payload.laterality)
+        assignment.laterality = payload.laterality
 
     db.commit()
     db.refresh(assignment)
@@ -1114,17 +1525,66 @@ def update_therapist_assignment(
     completed_sessions = (
         db.query(SessionModel).filter_by(assignment_id=assignment.assignment_id).count()
     )
-    return TherapistAssignmentOutSchema(
-        assignment_id=assignment.assignment_id,
-        patient_id=assignment.patient_id,
-        exercise_id=assignment.exercise_id,
-        exercise_name=assignment.exercise.name if assignment.exercise else f"Exercise #{assignment.exercise_id}",
-        target_range=assignment.target_range,
-        prescribed_sets=assignment.prescribed_sets,
-        prescribed_reps=assignment.prescribed_reps,
-        status=assignment.status,
-        completed_sessions_count=completed_sessions,
+    return _serialize_therapist_assignment(assignment, completed_sessions)
+
+
+@app.patch(
+    "/api/v1/therapist/assignments/{assignment_id}/target-angle",
+    response_model=TherapistAssignmentOutSchema,
+)
+def update_therapist_assignment_target_angle(
+    assignment_id: str,
+    payload: UpdateTargetAngleInSchema,
+    therapist: TherapistModel = Depends(get_current_therapist),
+    db: Session = Depends(get_db),
+):
+    """
+    Dedicated authenticated therapist endpoint to update the target joint angle
+    for an existing patient exercise assignment without deleting or reassigning it.
+    """
+    assignment = (
+        db.query(ExerciseAssignmentModel)
+        .filter_by(assignment_id=assignment_id)
+        .first()
     )
+    if not assignment:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Assignment not found",
+        )
+
+    patient = db.query(PatientModel).filter_by(patient_id=assignment.patient_id).first()
+    if not patient or patient.therapist_id != therapist.therapist_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: assignment belongs to another clinician's patient",
+        )
+
+    try:
+        validated_target = validate_exercise_target_angle(
+            assignment.exercise_id, payload.target_range
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
+
+    cfg = get_exercise_target_config(assignment.exercise_id)
+    default_target = float(cfg["default_target_angle"]) if cfg else validated_target
+    assignment.target_range = validated_target
+    assignment.custom_target_angle = (
+        validated_target if abs(validated_target - default_target) > 1e-6 else None
+    )
+    assignment.target_angle_updated_at = datetime.utcnow().isoformat() + "Z"
+
+    db.commit()
+    db.refresh(assignment)
+
+    completed_sessions = (
+        db.query(SessionModel).filter_by(assignment_id=assignment.assignment_id).count()
+    )
+    return _serialize_therapist_assignment(assignment, completed_sessions)
 
 
 @app.post(
@@ -1166,17 +1626,7 @@ def toggle_therapist_assignment_lock(
     completed_sessions = (
         db.query(SessionModel).filter_by(assignment_id=assignment.assignment_id).count()
     )
-    return TherapistAssignmentOutSchema(
-        assignment_id=assignment.assignment_id,
-        patient_id=assignment.patient_id,
-        exercise_id=assignment.exercise_id,
-        exercise_name=assignment.exercise.name if assignment.exercise else f"Exercise #{assignment.exercise_id}",
-        target_range=assignment.target_range,
-        prescribed_sets=assignment.prescribed_sets,
-        prescribed_reps=assignment.prescribed_reps,
-        status=assignment.status,
-        completed_sessions_count=completed_sessions,
-    )
+    return _serialize_therapist_assignment(assignment, completed_sessions)
 
 
 # ==============================================================================
@@ -1214,12 +1664,18 @@ def _serialize_therapist_session(
                 violations_list.append(v)
 
     # Privacy and consent logic
-    # Video is ONLY available if share_pref exists, mode == "video", consent_given == True, and video_uri is present
+    # Report is shared only when share_pref exists and consent_given == True.
+    # Video is ONLY available if share_pref exists, mode == "video", consent_given == True, and video_uri is present.
     sharing_mode = "report-only"
+    report_shared = False
     video_consented = False
     secured_video_uri = None
+    secured_report_pdf_uri = None
     if share_pref:
         sharing_mode = share_pref.mode
+        report_shared = bool(share_pref.consent_given)
+        if report_shared:
+            secured_report_pdf_uri = f"/api/v1/therapist/reports/{session.session_id}/pdf"
         # video_consented strictly means explicit authorization to share the original session video.
         # Report-only mode withholds video consent by definition (video_consented = False).
         video_consented = bool(share_pref.mode == "video" and share_pref.consent_given)
@@ -1269,14 +1725,25 @@ def _serialize_therapist_session(
         "post_session_pain": session.post_session_pain,
         "detected_violations": violations_list,
         "sharing_mode": sharing_mode,
+        "report_shared": report_shared,
         "video_consented": video_consented,
         "video_uri": secured_video_uri,
-        "pose_evidence_uri": pose_evidence_uri,
+        "report_pdf_uri": secured_report_pdf_uri,
+        "pose_evidence_uri": pose_evidence_uri if report_shared else None,
         "range_of_motion_avg": avg_rom,
         "range_of_motion_target": target_rom,
         "scores_by_set": scores_by_set,
         "assessment_report": session.assessment_report,
         "therapist_feedback": session.therapist_feedback,
+        "prescribed_laterality": session.prescribed_laterality or (assignment.laterality if assignment else None),
+        "working_side": session.working_side,
+        "bilateral_summary": _compute_bilateral_summary(
+            reps,
+            assignment,
+            session.working_side,
+            session.sets_completed,
+            session.rep_count,
+        ),
     }
 
     if not include_details:
@@ -1318,10 +1785,11 @@ def _serialize_therapist_session(
             "temporal_classification": m.temporal_classification or "unavailable",
             "temporal_model_used": m.temporal_model_used or "LSTM",
             "timestamp_ms": m.timestamp_ms or 0,
+            "working_side": m.working_side,
             "pose_snapshot": None,  # Raw frame-by-frame 17-joint sequences are not stored in database
         })
 
-    report_summary = report.summary_metrics if report else None
+    report_summary = report.summary_metrics if (report and report_shared) else None
 
     return {
         **base_data,
@@ -1999,6 +2467,13 @@ def generate_therapist_session_pdf(
     reps = session_row.repetition_metrics or []
     share_pref = session_row.share_preference
 
+    # Strict privacy enforcement: unshared reports remain private and inaccessible to clinicians
+    if not share_pref or not share_pref.consent_given:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Report access denied: patient has not shared this session report.",
+        )
+
     # Privacy guarantee: Video is NEVER embedded in PDF reports
     sharing_mode_label = "Report-Only (Zero Video Exposure)"
     if share_pref and share_pref.mode == "video" and share_pref.consent_given:
@@ -2447,27 +2922,22 @@ def update_patient_language(
     response_model=List[ExerciseAssignmentOutSchema],
 )
 def get_patient_assignments(
+    response: Response,
     patient: PatientModel = Depends(get_current_patient),
     db: Session = Depends(get_db),
 ):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
     rows = (
         db.query(ExerciseAssignmentModel)
-        .filter_by(patient_id=patient.patient_id)
+        .filter(
+            ExerciseAssignmentModel.patient_id == patient.patient_id,
+            ExerciseAssignmentModel.exercise_id.in_(SUPPORTED_EXERCISE_IDS),
+        )
         .order_by(ExerciseAssignmentModel.exercise_id.asc())
         .all()
     )
-    return [
-        ExerciseAssignmentOutSchema(
-            assignment_id=r.assignment_id,
-            patient_id=r.patient_id,
-            exercise_id=r.exercise_id,
-            target_range=r.target_range,
-            prescribed_sets=r.prescribed_sets,
-            prescribed_reps=r.prescribed_reps,
-            status=r.status,  # type: ignore[arg-type]
-        )
-        for r in rows
-    ]
+    return [_serialize_patient_assignment(r) for r in rows]
 
 
 @app.get("/api/v1/patients/me/recommendations")
@@ -2525,12 +2995,29 @@ def create_session(
         post_session_pain=payload.post_session_pain,
         detected_violations=payload.detected_violations,
         assessment_report=payload.assessment_report,
+        prescribed_laterality=assignment.laterality,
+        working_side=payload.working_side,
+    )
+
+    if payload.exercise_id != assignment.exercise_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Session exercise_id must match its therapist assignment.",
+        )
+    if payload.working_side and payload.working_side not in ("left", "right", "bilateral"):
+        raise HTTPException(status_code=422, detail="Invalid working side.")
+    _validate_session_working_side(
+        assignment.exercise_id,
+        assignment.laterality,
+        payload.working_side,
+        [metric.working_side for metric in payload.repetition_metrics],
     )
     db.add(session_row)
 
     metrics_out = []
-    for m in payload.repetition_metrics:
-        m_id = f"{session_id}-rep-{m.rep_no}"
+    for idx, m in enumerate(payload.repetition_metrics, start=1):
+        side_tag = (m.working_side or payload.working_side or "b")[0]
+        m_id = f"{session_id}-s{m.set_no}-{side_tag}-r{m.rep_no}-{idx}"
         metric_row = RepetitionMetricModel(
             metric_id=m_id,
             session_id=session_id,
@@ -2543,6 +3030,7 @@ def create_session(
             temporal_classification=m.temporal_classification,
             temporal_model_used=m.temporal_model_used,
             timestamp_ms=m.timestamp_ms,
+            working_side=m.working_side or payload.working_side,
         )
         db.add(metric_row)
         metrics_out.append(
@@ -2558,8 +3046,35 @@ def create_session(
                 "temporal_classification": m.temporal_classification,
                 "temporal_model_used": m.temporal_model_used,
                 "timestamp_ms": m.timestamp_ms,
+                "working_side": m.working_side or payload.working_side,
             }
         )
+
+    # Canonicalize persisted session totals from actual repetition_metrics so live screen,
+    # patient history, and therapist dashboard always agree on one source of truth.
+    bilateral_summary = _compute_bilateral_summary(
+        metrics_out,
+        assignment,
+        session_row.working_side,
+        session_row.sets_completed,
+        session_row.rep_count,
+    )
+    if bilateral_summary["is_sequential_bilateral"]:
+        session_row.rep_count = (
+            bilateral_summary["left_reps"] + bilateral_summary["right_reps"]
+        )
+        session_row.sets_completed = bilateral_summary["completed_sets"]
+    elif len(metrics_out) > 0:
+        session_row.rep_count = len(metrics_out)
+
+    # Repetition-weighted overall form score (sum of accepted rep scores / count)
+    scored_values = [
+        float(m["form_score"])
+        for m in metrics_out
+        if isinstance(m.get("form_score"), (int, float))
+    ]
+    if scored_values:
+        session_row.mean_form_score = round(sum(scored_values) / len(scored_values), 1)
 
     db.commit()
     exercise = (
@@ -2583,6 +3098,15 @@ def create_session(
         "detected_violations": session_row.detected_violations,
         "assessment_report": session_row.assessment_report,
         "therapist_feedback": session_row.therapist_feedback,
+        "prescribed_laterality": session_row.prescribed_laterality,
+        "working_side": session_row.working_side,
+        "bilateral_summary": _compute_bilateral_summary(
+            metrics_out,
+            assignment,
+            session_row.working_side,
+            session_row.sets_completed,
+            session_row.rep_count,
+        ),
     }
 
 
@@ -2628,6 +3152,15 @@ def list_sessions(
                 "sets_completed": r.sets_completed,
                 "mean_form_score": r.mean_form_score,
                 "post_session_pain": r.post_session_pain,
+                "prescribed_laterality": r.prescribed_laterality or assign.laterality,
+                "working_side": r.working_side,
+                "bilateral_summary": _compute_bilateral_summary(
+                    r.repetition_metrics,
+                    assign,
+                    r.working_side,
+                    r.sets_completed,
+                    r.rep_count,
+                ),
                 "repetition_metrics": [
                     {
                         "metric_id": m.metric_id,
@@ -2641,6 +3174,7 @@ def list_sessions(
                         "temporal_classification": m.temporal_classification,
                         "temporal_model_used": m.temporal_model_used,
                         "timestamp_ms": m.timestamp_ms,
+                        "working_side": m.working_side,
                     }
                     for m in r.repetition_metrics
                 ],
@@ -2659,6 +3193,91 @@ def list_sessions(
             }
         )
     return result
+
+
+@app.post("/api/v1/sessions/{session_id}/video")
+async def upload_session_video(
+    session_id: str,
+    request: Request,
+    patient: PatientModel = Depends(get_current_patient),
+    db: Session = Depends(get_db),
+):
+    """
+    Accepts binary MP4/MOV video bytes from the authenticated patient for a session
+    they own, stores the file strictly inside REHABIQ_STORAGE_DIR, and returns
+    the server-side storage URI for subsequent consent-controlled sharing.
+    """
+    session_row = (
+        db.query(SessionModel).filter_by(session_id=session_id).first()
+    )
+    if not session_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session record not found",
+        )
+
+    assignment = (
+        db.query(ExerciseAssignmentModel)
+        .filter_by(
+            assignment_id=session_row.assignment_id,
+            patient_id=patient.patient_id,
+        )
+        .first()
+    )
+    if not assignment:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Session does not belong to the authenticated patient",
+        )
+
+    video_bytes = await request.body()
+    if not video_bytes or len(video_bytes) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Video upload payload is empty.",
+        )
+    max_bytes = 50 * 1024 * 1024  # 50 MB safety cap
+    if len(video_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Video recording exceeds the 50 MB upload limit.",
+        )
+
+    base_storage_dir = os.path.abspath(
+        os.environ.get(
+            "REHABIQ_STORAGE_DIR",
+            os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "storage",
+                "sessions",
+            ),
+        )
+    )
+    os.makedirs(base_storage_dir, exist_ok=True)
+    safe_id = "".join(c for c in session_id if c.isalnum() or c in ("-", "_"))
+    if not safe_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session identifier.",
+        )
+
+    canonical_storage_dir = os.path.realpath(base_storage_dir)
+    dest_path = os.path.realpath(os.path.join(canonical_storage_dir, f"{safe_id}.mp4"))
+    if os.path.commonpath([dest_path, canonical_storage_dir]) != canonical_storage_dir:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid storage destination path.",
+        )
+
+    with open(dest_path, "wb") as out_f:
+        out_f.write(video_bytes)
+
+    return {
+        "session_id": session_id,
+        "video_uri": dest_path,
+        "size_bytes": len(video_bytes),
+        "content_type": "video/mp4",
+    }
 
 
 @app.post("/api/v1/sessions/{session_id}/share")
@@ -2740,6 +3359,12 @@ def submit_session_share_preference(
                 generated_at=generated_at,
             )
         )
+
+    # Sync post-session pain score selected on the summary screen
+    if isinstance(payload.summary_metrics, dict):
+        pain_val = payload.summary_metrics.get("post_session_pain")
+        if isinstance(pain_val, (int, float)):
+            session_row.post_session_pain = int(pain_val)
 
     db.commit()
 

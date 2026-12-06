@@ -26,6 +26,8 @@ from .models import (
 )
 
 REVISION_ID = "20261201_mobiphysio_guidance"
+LATERALITY_REVISION_ID = "20261205_exercise_laterality"
+TARGET_ANGLE_REVISION_ID = "20261205_assignment_target_angle"
 
 
 def _ensure_migrations_table(engine: Engine) -> None:
@@ -139,6 +141,93 @@ def downgrade_mobiphysio_schema(engine: Engine) -> Dict[str, Any]:
     }
 
 
+def upgrade_laterality_schema(engine: Engine) -> Dict[str, Any]:
+    """Add nullable laterality columns without rewriting any existing records."""
+    _ensure_migrations_table(engine)
+    actions = []
+    additions = {
+        "exercise_assignment": {"laterality": "VARCHAR(16)"},
+        "session": {
+            "prescribed_laterality": "VARCHAR(16)",
+            "working_side": "VARCHAR(16)",
+        },
+        "repetition_metric": {"working_side": "VARCHAR(16)"},
+    }
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in additions.items():
+            if not inspector.has_table(table):
+                continue
+            present = {column["name"] for column in inspector.get_columns(table)}
+            for column, sql_type in columns.items():
+                if column not in present:
+                    conn.execute(
+                        text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
+                    )
+                    actions.append(f"added_column:{table}.{column}")
+
+    with engine.begin() as conn:
+        exists = conn.execute(
+            text("SELECT 1 FROM schema_migrations WHERE revision_id = :rev"),
+            {"rev": LATERALITY_REVISION_ID},
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                text("INSERT INTO schema_migrations (revision_id, applied_at) VALUES (:rev, :ts)"),
+                {"rev": LATERALITY_REVISION_ID, "ts": datetime.utcnow().isoformat() + "Z"},
+            )
+            actions.append(f"recorded_revision:{LATERALITY_REVISION_ID}")
+    return {
+        "revision_id": LATERALITY_REVISION_ID,
+        "direction": "upgrade",
+        "actions": actions,
+    }
+
+
+def upgrade_target_angle_schema(engine: Engine) -> Dict[str, Any]:
+    """
+    Safely and idempotently adds nullable custom target-angle columns to
+    `exercise_assignment` without rewriting or deleting any existing records.
+    """
+    _ensure_migrations_table(engine)
+    actions = []
+    additions = {
+        "exercise_assignment": {
+            "custom_target_angle": "FLOAT",
+            "target_angle_updated_at": "VARCHAR(64)",
+        },
+    }
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table, columns in additions.items():
+            if not inspector.has_table(table):
+                continue
+            present = {column["name"] for column in inspector.get_columns(table)}
+            for column, sql_type in columns.items():
+                if column not in present:
+                    conn.execute(
+                        text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
+                    )
+                    actions.append(f"added_column:{table}.{column}")
+
+    with engine.begin() as conn:
+        exists = conn.execute(
+            text("SELECT 1 FROM schema_migrations WHERE revision_id = :rev"),
+            {"rev": TARGET_ANGLE_REVISION_ID},
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                text("INSERT INTO schema_migrations (revision_id, applied_at) VALUES (:rev, :ts)"),
+                {"rev": TARGET_ANGLE_REVISION_ID, "ts": datetime.utcnow().isoformat() + "Z"},
+            )
+            actions.append(f"recorded_revision:{TARGET_ANGLE_REVISION_ID}")
+    return {
+        "revision_id": TARGET_ANGLE_REVISION_ID,
+        "direction": "upgrade",
+        "actions": actions,
+    }
+
+
 if __name__ == "__main__":
     import sys
     from .main import engine as app_engine
@@ -147,6 +236,8 @@ if __name__ == "__main__":
     if cmd == "upgrade":
         Base.metadata.create_all(bind=app_engine)
         print(upgrade_mobiphysio_schema(app_engine))
+        print(upgrade_laterality_schema(app_engine))
+        print(upgrade_target_angle_schema(app_engine))
     elif cmd == "downgrade":
         print(downgrade_mobiphysio_schema(app_engine))
     else:

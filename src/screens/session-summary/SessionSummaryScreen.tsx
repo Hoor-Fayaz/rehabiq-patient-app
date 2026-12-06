@@ -97,7 +97,15 @@ export const SessionSummaryScreen: React.FC<SessionSummaryScreenProps> = ({
 
   const handleConfirmAndDone = async () => {
     setSubmitting(true);
-    setShareStatusMessage(null);
+    setShareStatusMessage(
+      selectedSharingMode === 'video'
+        ? isUr
+          ? 'ویڈیو اپ لوڈ ہو رہی ہے...'
+          : 'Uploading exercise video...'
+        : isUr
+          ? 'رپورٹ محفوظ اور شیئر کی جا رہی ہے...'
+          : 'Saving and sharing clinical report...',
+    );
     setShareErrorMessage(null);
     try {
       const updatedSession: ExerciseSessionRecord = {
@@ -117,11 +125,16 @@ export const SessionSummaryScreen: React.FC<SessionSummaryScreenProps> = ({
 
       setShareStatusMessage(
         result.originalVideoUploaded
-          ? 'Shared Original Video + Session Report with your physiotherapist.'
-          : 'Shared Detailed Report Only (scores, reps, errors, timestamps & 17-joint pose evidence — original video NOT uploaded).',
+          ? isUr
+            ? 'اصل ویڈیو اور سیشن رپورٹ فزیو تھراپسٹ کے ساتھ شیئر ہو گئی۔'
+            : 'Shared Original Video + Session Report with your physiotherapist.'
+          : isUr
+            ? 'تفصیلی سیشن رپورٹ فزیو تھراپسٹ کے ساتھ شیئر ہو گئی (ویڈیو اپ لوڈ نہیں کی گئی)۔'
+            : 'Shared Detailed Report Only (scores, reps, errors, timestamps & 17-joint pose evidence — original video NOT uploaded).',
       );
       onDone();
     } catch (err) {
+      setShareStatusMessage(null);
       setShareErrorMessage(
         err instanceof Error
           ? err.message
@@ -234,6 +247,79 @@ export const SessionSummaryScreen: React.FC<SessionSummaryScreenProps> = ({
             </View>
           </View>
         </View>
+
+        {/* ================================================================= */}
+        {/* 2B. BILATERAL PERFORMANCE BREAKDOWN (Single Source of Truth)       */}
+        {/* ================================================================= */}
+        {session.bilateral_summary?.is_sequential_bilateral ? (
+          <View style={styles.card} testID="bilateral-summary-card">
+            <Text style={[styles.statLabel, { marginBottom: 8 }, isUr && styles.textRight]}>
+              {strings.bilateral.reportTitle}
+            </Text>
+            <View style={[styles.statsRow, { marginBottom: 8 }]}>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>{strings.sessionSummary.totalRepsLabel}</Text>
+                <Text style={styles.statBigValue} testID="summary-bilateral-total-reps">
+                  {session.bilateral_summary.left_reps + session.bilateral_summary.right_reps}
+                </Text>
+                <Text style={styles.statSubInline}>
+                  {strings.bilateral.reportLeftReps}: {session.bilateral_summary.left_reps} •{' '}
+                  {strings.bilateral.reportRightReps}: {session.bilateral_summary.right_reps}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>{strings.sessionSummary.avgFormLabel}</Text>
+                <Text style={styles.statBigValue} testID="summary-bilateral-overall-form">
+                  {avgFormDisplay}
+                </Text>
+                <Text style={styles.statSubInline}>
+                  {strings.bilateral.reportCompletionPct}:{' '}
+                  {session.bilateral_summary.overall_bilateral_completion_pct}%
+                </Text>
+              </View>
+            </View>
+            <View style={[styles.statsRow, { marginBottom: 8 }]}>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>{strings.bilateral.reportLeftReps}</Text>
+                <Text style={styles.statBigValue} testID="summary-left-reps">
+                  {session.bilateral_summary.left_reps}
+                </Text>
+                <Text style={styles.statSubInline} testID="summary-left-form">
+                  {strings.bilateral.reportLeftForm}:{' '}
+                  {session.bilateral_summary.left_mean_form_score !== null
+                    ? `${session.bilateral_summary.left_mean_form_score}%`
+                    : '—'}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>{strings.bilateral.reportRightReps}</Text>
+                <Text style={styles.statBigValue} testID="summary-right-reps">
+                  {session.bilateral_summary.right_reps}
+                </Text>
+                <Text style={styles.statSubInline} testID="summary-right-form">
+                  {strings.bilateral.reportRightForm}:{' '}
+                  {session.bilateral_summary.right_mean_form_score !== null
+                    ? `${session.bilateral_summary.right_mean_form_score}%`
+                    : '—'}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.statsRow}>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>{strings.bilateral.reportCompletedSets}</Text>
+                <Text style={styles.statBigValue} testID="summary-completed-sets">
+                  {session.bilateral_summary.completed_sets} / {session.bilateral_summary.prescribed_sets}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>{strings.bilateral.reportCompletionPct}</Text>
+                <Text style={styles.statBigValue} testID="summary-completion-pct">
+                  {session.bilateral_summary.overall_bilateral_completion_pct}%
+                </Text>
+              </View>
+            </View>
+          </View>
+        ) : null}
 
         {/* ================================================================= */}
         {/* 3. FORM BY REPETITION CHART                                        */}

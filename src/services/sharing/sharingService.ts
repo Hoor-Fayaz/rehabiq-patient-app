@@ -6,12 +6,18 @@ import {
 } from '../../types';
 import { apiClient } from '../api/apiClient';
 
+export type ShareProgressStage =
+  | 'uploading_video'
+  | 'saving_preference'
+  | 'completed';
+
 export interface ShareSubmissionInput {
   session: ExerciseSessionRecord;
   mode: SharingMode;
   consentGiven: boolean;
   localVideoUri?: string | null;
   poseEvidenceUri?: string | null;
+  onProgress?: (stage: ShareProgressStage) => void;
 }
 
 export interface ShareSubmissionResult {
@@ -94,10 +100,85 @@ export function buildConsentControlledSharePayload(
 }
 
 export class SharingService {
+  /**
+   * Uploads a local recorded video file to the backend session storage endpoint
+   * and returns the server-verified storage URI. Throws a clear error if upload fails.
+   */
+  public async uploadSessionVideo(
+    sessionId: string,
+    localVideoUri: string,
+  ): Promise<string> {
+    const token = apiClient.getAccessToken();
+    const baseUrl = apiClient.getBaseUrl();
+
+    const fileResp = await fetch(localVideoUri);
+    if (!fileResp.ok) {
+      throw new Error(
+        'Recorded exercise video file could not be read on this device. Please try sharing Report Only or record a new session.',
+      );
+    }
+    const videoBlob = await fileResp.blob();
+    if (!videoBlob || videoBlob.size === 0) {
+      throw new Error(
+        'Recorded video file is empty. Switch to Report Only to share your clinical metrics.',
+      );
+    }
+
+    const uploadResp = await fetch(
+      `${baseUrl}/sessions/${sessionId}/video`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'video/mp4',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: videoBlob,
+      },
+    );
+
+    if (!uploadResp.ok) {
+      let detail = `Video upload failed (HTTP ${uploadResp.status}).`;
+      try {
+        const errJson = (await uploadResp.json()) as { detail?: string };
+        if (errJson.detail) detail = errJson.detail;
+      } catch {
+        // ignore JSON parse errors
+      }
+      throw new Error(detail);
+    }
+
+    const data = (await uploadResp.json()) as { video_uri: string };
+    if (!data.video_uri) {
+      throw new Error('Backend did not return a stored video URI after upload.');
+    }
+    return data.video_uri;
+  }
+
   public async submitSessionSharingChoice(
     input: ShareSubmissionInput,
   ): Promise<ShareSubmissionResult> {
-    const payload = buildConsentControlledSharePayload(input);
+    let resolvedVideoUri = input.localVideoUri ?? null;
+
+    // When Option 1 (Share Original Video) is chosen with a local file:// recording,
+    // upload the actual video bytes first so the backend has a playable physical file.
+    if (
+      input.mode === 'video' &&
+      input.consentGiven &&
+      resolvedVideoUri &&
+      resolvedVideoUri.startsWith('file://')
+    ) {
+      input.onProgress?.('uploading_video');
+      resolvedVideoUri = await this.uploadSessionVideo(
+        input.session.session_id,
+        resolvedVideoUri,
+      );
+    }
+
+    input.onProgress?.('saving_preference');
+    const payload = buildConsentControlledSharePayload({
+      ...input,
+      localVideoUri: resolvedVideoUri,
+    });
 
     const response = await apiClient.request<{
       share_preference: SharePreference;
@@ -107,6 +188,7 @@ export class SharingService {
       body: JSON.stringify(payload),
     });
 
+    input.onProgress?.('completed');
     return {
       sharePreference: response.share_preference,
       report: response.report,

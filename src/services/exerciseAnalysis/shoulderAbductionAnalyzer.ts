@@ -148,6 +148,10 @@ export function analyzeShoulderAbductionFrame(
 
   const activeSideSingle: 'left' | 'right' =
     activeSide === 'right' ? 'right' : 'left';
+  const effectiveTargetDeg =
+    typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+      ? context.targetAngleDeg
+      : protocol.approved_movement_parameters.target_range_deg ?? 90;
   const displayAngles = [
     {
       key: 'shoulder_abduction',
@@ -155,9 +159,9 @@ export function analyzeShoulderAbductionFrame(
       labelUr: 'کندھا',
       shortLabelEn: 'SH',
       valueDeg: primaryAngleDeg,
-      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 90,
-      targetMinDeg: 85,
-      targetMaxDeg: 165,
+      targetDeg: effectiveTargetDeg,
+      targetMinDeg: Math.min(effectiveTargetDeg, Math.round(effectiveTargetDeg * 0.78)),
+      targetMaxDeg: Math.min(175, Math.max(effectiveTargetDeg + 25, 165)),
       anchorJoint: `${activeSideSingle}_shoulder` as Joint17Name,
     },
     {

@@ -1,11 +1,10 @@
 export const ANDROID_EMULATOR_API_BASE_URL = 'http://10.0.2.2:8000/api/v1';
 export const LOCALHOST_API_BASE_URL = 'http://127.0.0.1:8000/api/v1';
-export const PHYSICAL_DEVICE_LAN_API_BASE_URL = 'http://192.168.1.8:8000/api/v1';
+export const PHYSICAL_DEVICE_LAN_API_BASE_URL =
+  'http://MCs-MacBook-Pro.local:8000/api/v1';
 
-/**
- * Safely detects the active React Native Platform.OS ('android' | 'ios' | 'host')
- * without breaking headless Node.js test environments.
- */
+const API_BASE_URL_STORAGE_KEY = '@rehabiq/backend_base_url';
+
 export function detectRuntimePlatformOs(): string {
   try {
     const rn = require('react-native');
@@ -13,35 +12,37 @@ export function detectRuntimePlatformOs(): string {
       return rn.Platform.OS;
     }
   } catch {
-    // Running in headless Node environment where react-native Flow entry isn't active
+    // Headless Node/Jest environment
   }
   return 'host';
 }
 
-/**
- * Resolves the default FastAPI base URL for the active React Native platform:
- * - Android Emulator: `http://10.0.2.2:8000/api/v1` (routes to host machine 127.0.0.1:8000)
- * - Physical iOS / Android Device on LAN: `http://192.168.1.7:8000/api/v1`
- * - iOS Simulator / Host Test Environment: `http://127.0.0.1:8000/api/v1`
- * Can be overridden at runtime via `apiClient.setBaseUrl(...)` or the Login Screen URL input.
- */
 export function getDefaultApiBaseUrl(
   platformOs: string = detectRuntimePlatformOs(),
 ): string {
   if (platformOs === 'android') {
     return ANDROID_EMULATOR_API_BASE_URL;
   }
-  // Detect if running on a real iOS physical device (Platform.isPad / Platform.constants.isTesting / etc)
-  try {
-    const rn = require('react-native');
-    if (rn?.Platform?.OS === 'ios' && !rn?.Platform?.constants?.isTesting) {
-      // In iOS Simulator, navigator.product or simulator name can indicate device vs sim.
-      // Providing LAN IP by default allows physical iPhone to connect seamlessly over Wi-Fi.
-      return PHYSICAL_DEVICE_LAN_API_BASE_URL;
+
+  if (platformOs === 'ios') {
+    try {
+      const rn = require('react-native');
+      if (!rn?.Platform?.constants?.isTesting) {
+        const scriptUrl: unknown = rn?.NativeModules?.SourceCode?.scriptURL;
+        if (typeof scriptUrl === 'string') {
+          const match = scriptUrl.match(/^https?:\/\/(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?\//);
+          const hostIp = match?.[1];
+          if (hostIp && hostIp !== '127.0.0.1' && hostIp !== '0.0.0.0') {
+            return `http://${hostIp}:8000/api/v1`;
+          }
+        }
+      }
+    } catch {
+      // Fall back to the configured physical-device address.
     }
-  } catch {
-    // Fallback to localhost for Node tests
+    return PHYSICAL_DEVICE_LAN_API_BASE_URL;
   }
+
   return LOCALHOST_API_BASE_URL;
 }
 
@@ -60,9 +61,42 @@ export class ApiError extends Error {
 export class RehabIQApiClient {
   private baseUrl: string = getDefaultApiBaseUrl();
   private accessToken: string | null = null;
+  private onUnauthorizedHandler: ((detail: string) => void) | null = null;
+  private initializationPromise: Promise<void> | null = null;
+
+  public initialize(): Promise<void> {
+    if (!this.initializationPromise) {
+      this.initializationPromise = (async () => {
+        try {
+          const AsyncStorageMod = require('@react-native-async-storage/async-storage');
+          const storage = AsyncStorageMod?.default ?? AsyncStorageMod;
+          const savedUrl = await storage?.getItem?.(API_BASE_URL_STORAGE_KEY);
+
+          if (typeof savedUrl === 'string' && /^https?:\/\/\S+$/i.test(savedUrl.trim())) {
+            this.baseUrl = savedUrl.trim().replace(/\/+$/, '');
+          }
+        } catch {
+          // Retain platform default if storage is unavailable.
+        }
+      })();
+    }
+    return this.initializationPromise;
+  }
 
   public setBaseUrl(url: string): void {
-    this.baseUrl = url.replace(/\/+$/, '');
+    this.baseUrl = url.trim().replace(/\/+$/, '');
+  }
+
+  public async persistBaseUrl(): Promise<void> {
+    try {
+      const AsyncStorageMod = require('@react-native-async-storage/async-storage');
+      const storage = AsyncStorageMod?.default ?? AsyncStorageMod;
+      if (typeof storage?.setItem === 'function') {
+        await storage.setItem(API_BASE_URL_STORAGE_KEY, this.baseUrl);
+      }
+    } catch {
+      // Best effort in environments without persistent storage.
+    }
   }
 
   public getBaseUrl(): string {
@@ -75,6 +109,12 @@ export class RehabIQApiClient {
 
   public getAccessToken(): string | null {
     return this.accessToken;
+  }
+
+  public setUnauthorizedHandler(
+    handler: ((detail: string) => void) | null,
+  ): void {
+    this.onUnauthorizedHandler = handler;
   }
 
   public async request<T>(
@@ -91,11 +131,17 @@ export class RehabIQApiClient {
       headers['Content-Type'] = 'application/json';
     }
 
+    const hadAuthToken = Boolean(this.accessToken);
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    const isAuthLoginPath =
+      normalizedPath === '/auth/login' ||
+      normalizedPath.startsWith('/auth/login?');
+
     if (this.accessToken) {
       headers.Authorization = `Bearer ${this.accessToken}`;
     }
 
-    const url = `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+    const url = `${this.baseUrl}${normalizedPath}`;
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const signal = controller ? controller.signal : undefined;
@@ -137,6 +183,14 @@ export class RehabIQApiClient {
       } catch {
         // Ignore JSON parse failure
       }
+
+      if (response.status === 401 && hadAuthToken && !isAuthLoginPath) {
+        // Immediately drop invalid/expired token in memory so concurrent or follow-up
+        // calls cannot keep sending dead credentials, then notify session handler once.
+        this.accessToken = null;
+        this.onUnauthorizedHandler?.(detail);
+      }
+
       throw new ApiError(response.status, detail);
     }
 

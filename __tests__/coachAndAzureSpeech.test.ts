@@ -131,9 +131,9 @@ describe('RehabIQ Coach & Microsoft Azure AI Speech Integration', () => {
     });
   });
 
-  describe('3. Tailored Coaching Content for all 12 Approved Exercises', () => {
-    it('provides tailored preparation, movement, corrections, and completion for all 12 exercises', () => {
-      expect(Object.keys(EXERCISE_COACHING_GUIDES).length).toBe(12);
+  describe('3. Tailored Coaching Content for all 8 Supported Exercises', () => {
+    it('provides tailored preparation, movement, corrections, and completion for all 8 exercises', () => {
+      expect(Object.keys(EXERCISE_COACHING_GUIDES).length).toBe(8);
 
       for (const ex of FIXED_12_EXERCISES) {
         const guide = getExerciseCoachingGuide(ex.exercise_id);

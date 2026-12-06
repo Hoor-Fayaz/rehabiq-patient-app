@@ -84,6 +84,8 @@ export interface TemporalInferenceResult {
 }
 
 export type AssignmentStatus = 'locked' | 'unlocked';
+export type PrescribedLaterality = 'LEFT_ONLY' | 'RIGHT_ONLY' | 'BILATERAL';
+export type AnatomicalSide = 'left' | 'right' | 'bilateral';
 
 export interface ExerciseDefinition {
   exercise_id: number;
@@ -112,9 +114,16 @@ export interface ExerciseAssignment {
   patient_id: string;
   exercise_id: number;
   target_range: number; // therapist-defined target angle in degrees
+  default_target_angle?: number;
+  min_target_angle?: number;
+  max_target_angle?: number;
+  is_target_customized?: boolean;
+  target_angle_updated_at?: string | null;
   prescribed_sets: number;
   prescribed_reps: number;
   status: AssignmentStatus;
+  /** Null for legacy assignments that predate laterality prescriptions. */
+  laterality?: PrescribedLaterality | null;
   assigned_by_therapist_name?: string;
   updated_at?: string;
 }
@@ -158,6 +167,9 @@ export interface RepetitionMetric {
   mobiphysio_v2_correctness_probability?: number | null;
   mobiphysio_v2_eaaq_score?: number | null;
   mobiphysio_v2_paper_code?: 'E01' | 'E03' | 'E05' | 'E07' | 'E08' | null;
+  is_accepted?: boolean;
+  attempt_seq?: number;
+  working_side?: AnatomicalSide | null;
   timestamp_ms: number;
 }
 
@@ -169,6 +181,18 @@ export interface SharePreference {
   mode: SharingMode;
   consent_given: boolean;
   video_uri: string | null;
+}
+
+export interface BilateralSessionSummary {
+  is_sequential_bilateral: boolean;
+  left_reps: number;
+  right_reps: number;
+  left_mean_form_score: number | null;
+  right_mean_form_score: number | null;
+  completed_sets: number;
+  prescribed_sets: number;
+  prescribed_reps_per_side: number;
+  overall_bilateral_completion_pct: number;
 }
 
 export interface SessionReport {
@@ -184,6 +208,7 @@ export interface SessionReport {
     target_rom_deg: number;
     post_session_pain: number;
     detected_errors_count: number;
+    bilateral_summary?: BilateralSessionSummary;
   };
   pose_evidence_uri: string | null;
   generated_at: string;
@@ -317,6 +342,9 @@ export interface ExerciseSessionRecord {
   sets_completed: number;
   mean_form_score: number | null;
   post_session_pain: number;
+  prescribed_laterality?: PrescribedLaterality | null;
+  working_side?: AnatomicalSide | null;
+  bilateral_summary?: BilateralSessionSummary;
   repetition_metrics: RepetitionMetric[];
   detected_violations: MovementRuleViolation[];
   assessment_report?: SessionAssessmentReport;
