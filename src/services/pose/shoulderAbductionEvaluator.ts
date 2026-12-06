@@ -48,6 +48,7 @@ export function evaluateShoulderAbductionFrame(
   setNo: number,
   repNo: number,
   targetAngleDeg: number = 90,
+  workingSide?: 'left' | 'right' | 'bilateral',
 ): ShoulderAbductionAnalysis {
   const joints = frame.joints;
   const violations: MovementRuleViolation[] = [];
@@ -65,11 +66,23 @@ export function evaluateShoulderAbductionFrame(
   const rWrist = joints.right_wrist;
   const rEar = joints.right_ear.isMissing ? joints.nose : joints.right_ear;
 
-  const leftValid = !lHip.isMissing && !lShoulder.isMissing && !lElbow.isMissing;
-  const rightValid = !rHip.isMissing && !rShoulder.isMissing && !rElbow.isMissing;
+  const leftValid = !lShoulder.isMissing && !lElbow.isMissing;
+  const rightValid = !rShoulder.isMissing && !rElbow.isMissing;
 
-  const leftRaw = leftValid ? calculateJointAngleDeg(lHip, lShoulder, lElbow) : 0;
-  const rightRaw = rightValid ? calculateJointAngleDeg(rHip, rShoulder, rElbow) : 0;
+  // When hips are off-frame in waist-up frontal framing, fall back to a vertical torso reference below the shoulder.
+  const shoulderWidth =
+    !lShoulder.isMissing && !rShoulder.isMissing
+      ? Math.max(0.12, Math.abs(lShoulder.x - rShoulder.x))
+      : 0.18;
+  const effectiveLHip: Joint17Point = !lHip.isMissing
+    ? lHip
+    : { ...lShoulder, y: Math.min(1, lShoulder.y + shoulderWidth * 1.45) };
+  const effectiveRHip: Joint17Point = !rHip.isMissing
+    ? rHip
+    : { ...rShoulder, y: Math.min(1, rShoulder.y + shoulderWidth * 1.45) };
+
+  const leftRaw = leftValid ? calculateJointAngleDeg(effectiveLHip, lShoulder, lElbow) : 0;
+  const rightRaw = rightValid ? calculateJointAngleDeg(effectiveRHip, rShoulder, rElbow) : 0;
 
   // Baseline arm resting at side is ~16° in frontal view
   const leftExcursion = Math.max(0, leftRaw - 16);
@@ -80,7 +93,19 @@ export function evaluateShoulderAbductionFrame(
   let measuredExcursionDeg = leftExcursion;
   let rawAbductionAngleDeg = leftRaw;
 
-  if (rightExcursion > leftExcursion + 6) {
+  if (workingSide === 'bilateral') {
+    activeSide = 'bilateral';
+    measuredExcursionDeg = Math.round((leftExcursion + rightExcursion) / 2);
+    rawAbductionAngleDeg = Math.round((leftRaw + rightRaw) / 2);
+  } else if (workingSide === 'right') {
+    activeSide = 'right';
+    measuredExcursionDeg = rightExcursion;
+    rawAbductionAngleDeg = rightRaw;
+  } else if (workingSide === 'left') {
+    activeSide = 'left';
+    measuredExcursionDeg = leftExcursion;
+    rawAbductionAngleDeg = leftRaw;
+  } else if (rightExcursion > leftExcursion + 6) {
     activeSide = 'right';
     measuredExcursionDeg = rightExcursion;
     rawAbductionAngleDeg = rightRaw;
@@ -177,7 +202,7 @@ export function evaluateShoulderAbductionFrame(
           torsoHeightSamples.reduce((a, b) => a + b, 0) / torsoHeightSamples.length,
         )
       : 0.30;
-  const minEarShoulderGap = torsoHeight * 0.22;
+  const minEarShoulderGap = torsoHeight * 0.15;
   const minAsymmetricElevation = torsoHeight * 0.125;
 
   let activeEarDist = 0.12;

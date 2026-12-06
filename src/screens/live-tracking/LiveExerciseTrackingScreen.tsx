@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  BackHandler,
   GestureResponderEvent,
   ScrollView,
   StyleSheet,
@@ -21,12 +22,14 @@ import { usePoseTracking } from '../../hooks/usePoseTracking';
 import { sessionService } from '../../services/sessions/sessionService';
 import { azureSpeechService } from '../../services/speech/azureSpeechService';
 import { getExerciseCoachingGuide } from '../../constants/exerciseCoaching';
+import { isSupportedExerciseId } from '../../constants/exercises';
 import {
   getMobiPhysioV2ExerciseByAppId,
   MobiPhysioPhysioGuidelineStep,
 } from '../../services/ai/mobiphysioV2ModelConfig';
 import { RehabIQTheme } from '../../theme';
 import {
+  AnatomicalSide,
   DetectedPersonCandidate,
   ExerciseSessionRecord,
   ExerciseWithAssignment,
@@ -38,6 +41,10 @@ import {
   RawDetectedPerson,
 } from '../../services/pose/nativePosePlugin';
 import { mapScreenToVideo } from '../../utils/coordinateMapper';
+import {
+  getExerciseLateralityPolicy,
+  resolveAuthoritativeSessionLaterality,
+} from '../../services/pose/laterality';
 
 export interface LiveExerciseTrackingScreenProps {
   exercise: ExerciseWithAssignment;
@@ -58,14 +65,57 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     strings,
     language,
     isRTL,
+    refreshAssignments,
     recordCompletedSession,
   } = useAppContext();
 
   const isUr = language === 'ur';
+  const selectedLimbNoun = [1, 2, 3].includes(exercise.exercise_id) ? 'arm' : 'leg';
+  const selectedLimbNounUr = selectedLimbNoun === 'arm' ? 'بازو' : 'ٹانگ';
+  // Lock therapist-prescribed laterality once a valid assignment is resolved (source of truth).
+  // If the screen mounted before an in-flight assignment sync completed (!isValid),
+  // adopt the fresh valid therapist assignment as soon as it arrives.
+  const sessionLateralityRef = useRef(
+    resolveAuthoritativeSessionLaterality(
+      exercise.exercise_id,
+      exercise.assignment?.laterality,
+    ),
+  );
+  if (
+    !sessionLateralityRef.current.isValid ||
+    sessionLateralityRef.current.exerciseId !== exercise.exercise_id
+  ) {
+    const candidate = resolveAuthoritativeSessionLaterality(
+      exercise.exercise_id,
+      exercise.assignment?.laterality,
+    );
+    if (
+      candidate.isValid ||
+      sessionLateralityRef.current.exerciseId !== exercise.exercise_id
+    ) {
+      sessionLateralityRef.current = candidate;
+    }
+  }
+  const sessionLaterality = sessionLateralityRef.current;
+  const selectedSideOption: 'left' | 'right' | 'both' | null =
+    sessionLaterality.mode === 'SEQUENTIAL_BILATERAL'
+      ? 'both'
+      : sessionLaterality.mode === 'LEFT_ONLY'
+        ? 'left'
+        : sessionLaterality.mode === 'RIGHT_ONLY'
+          ? 'right'
+          : null;
+  const selectedWorkingSide: AnatomicalSide | null =
+    sessionLaterality.initialWorkingSide;
+  const workingSideConfirmed = sessionLaterality.isValid;
   const [debugMode, setDebugMode] = useState<boolean>(false);
   const [showPhysioGuide, setShowPhysioGuide] = useState<boolean>(false);
   const sessionId = useMemo(() => `sess-${Date.now()}`, []);
   const startedAtRef = useRef<string>(new Date().toISOString());
+  const cameraRef = useRef<Camera | null>(null);
+  const isRecordingRef = useRef<boolean>(false);
+  const recordedVideoUriRef = useRef<string | null>(null);
+  const recordingStopResolverRef = useRef<((uri: string | null) => void) | null>(null);
 
   const {
     currentFrame,
@@ -76,6 +126,9 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     mobiphysioV2State,
     rehab246State,
     activeProtocol,
+    activeTargetRangeDeg,
+    pendingTargetRangeDeg,
+    applyPendingTargetAngleUpdate,
     sessionState,
     latestAnalysis,
     latestGuidance,
@@ -90,6 +143,11 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     unlockTrack,
     selectPatientByTap,
     isPausedByUser,
+    workingSideLock,
+    lockedWorkingSide,
+    bilateralWorkflow,
+    continueBilateralTransition,
+    getLatestSessionSnapshot,
     setIsPausedByUser,
     ingestCameraPoseCandidates,
   } = usePoseTracking({
@@ -98,6 +156,9 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     language,
     sessionId,
     initialLockedPersonId,
+    selectedWorkingSide,
+    selectedSideOption,
+    workingSideConfirmed,
   });
 
   const [candidates, setCandidates] = useState<DetectedPersonCandidate[]>([]);
@@ -110,8 +171,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
   const [currentSet] = useState<number>(1);
   const totalSets = exercise.assignment?.prescribed_sets ?? 3;
   const targetRepsPerSet = exercise.assignment?.prescribed_reps ?? 12;
-  const targetRangeDeg =
-    exercise.assignment?.target_range ?? exercise.default_target_range;
+  const targetRangeDeg = activeTargetRangeDeg;
 
   const coachingGuide = useMemo(
     () => getExerciseCoachingGuide(exercise.exercise_id),
@@ -125,9 +185,53 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
   const prevRejectedCountRef = useRef<number>(0);
   const hasSpokenIntroRef = useRef<boolean>(false);
 
-  // 1. Preparation intro speech from RehabIQ Coach on tracking start
+  const handleGoBack = useCallback(() => {
+    azureSpeechService.stopSpeech();
+    if (
+      isRecordingRef.current &&
+      cameraRef.current &&
+      typeof cameraRef.current.stopRecording === 'function'
+    ) {
+      try {
+        void cameraRef.current.stopRecording();
+      } catch {
+        // Ignore stop errors during cancel navigation
+      }
+      isRecordingRef.current = false;
+    }
+    onCancel?.();
+  }, [onCancel]);
+
+  // Re-sync assignments immediately if laterality is missing on entry
   React.useEffect(() => {
-    if (!hasSpokenIntroRef.current) {
+    if (!sessionLaterality.isValid) {
+      void refreshAssignments();
+    }
+  }, [sessionLaterality.isValid, refreshAssignments]);
+
+  // Hardware back support on LiveExerciseTrackingScreen
+  React.useEffect(() => {
+    if (
+      !onCancel ||
+      !BackHandler ||
+      typeof BackHandler.addEventListener !== 'function'
+    ) {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleGoBack();
+      return true;
+    });
+    return () => {
+      if (sub && typeof sub.remove === 'function') {
+        sub.remove();
+      }
+    };
+  }, [onCancel, handleGoBack]);
+
+  // 1. Preparation intro speech from RehabIQ Coach on tracking start (only when valid)
+  React.useEffect(() => {
+    if (sessionLaterality.isValid && !hasSpokenIntroRef.current) {
       hasSpokenIntroRef.current = true;
       const timer = setTimeout(() => {
         void azureSpeechService.speakCue(
@@ -140,7 +244,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
       }, 500);
       return () => clearTimeout(timer);
     }
-  }, [coachingGuide, language]);
+  }, [coachingGuide, language, sessionLaterality.isValid]);
 
   // 2. Stop speech when component unmounts
   React.useEffect(() => {
@@ -300,7 +404,13 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
   };
 
   const latestFormScore = useMemo(() => {
-    if (!qualityStatus.isReady || ruleState.isPausedByQualityGate) {
+    if (ruleState.isPausedByQualityGate) {
+      return null;
+    }
+    if (rehab246State.isSupportedExercise) {
+      return rehab246State.displayedFormScore;
+    }
+    if (!qualityStatus.isReady) {
       return null;
     }
     if (repetitionMetrics.length > 0) {
@@ -312,29 +422,71 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
       }
     }
     return null;
-  }, [qualityStatus.isReady, repetitionMetrics, ruleState.isPausedByQualityGate]);
+  }, [
+    qualityStatus.isReady,
+    rehab246State.displayedFormScore,
+    rehab246State.isSupportedExercise,
+    repetitionMetrics,
+    ruleState.isPausedByQualityGate,
+  ]);
 
   const handleFinishSession = async () => {
     markSessionCompleted();
     azureSpeechService.stopSpeech();
+
+    // Stop active camera video recording (if running) so a real video file URI is available for optional sharing
+    let localVideoUri = recordedVideoUriRef.current;
+    if (isRecordingRef.current && cameraRef.current) {
+      try {
+        const stoppedUri = await new Promise<string | null>(resolve => {
+          recordingStopResolverRef.current = resolve;
+          const timeout = setTimeout(() => {
+            recordingStopResolverRef.current = null;
+            resolve(recordedVideoUriRef.current);
+          }, 1500);
+          const origResolve = recordingStopResolverRef.current;
+          recordingStopResolverRef.current = uri => {
+            clearTimeout(timeout);
+            origResolve?.(uri);
+          };
+          void cameraRef.current?.stopRecording();
+        });
+        if (stoppedUri) {
+          localVideoUri = stoppedUri;
+        }
+      } catch {
+        // Non-fatal: report-only sharing always remains available
+      }
+      isRecordingRef.current = false;
+    }
+
     const completedAt = new Date().toISOString();
     const assessmentReport = buildSessionAssessmentReport(2);
 
+    // Read synchronous ref snapshot so the final accepted repetition is NEVER lost to stale React state
+    const snapshot = getLatestSessionSnapshot();
+    const isSeqBilateral =
+      snapshot.bilateralWorkflow.mode === 'SEQUENTIAL_BILATERAL';
     const summary = sessionService.buildLocalSessionSummary({
       sessionId,
       exercise,
       startedAt: startedAtRef.current,
       completedAt,
-      setsCompleted: currentSet,
+      setsCompleted: isSeqBilateral
+        ? snapshot.bilateralWorkflow.completedSets
+        : currentSet,
       postSessionPain: 2,
-      repetitionMetrics,
-      detectedViolations: ruleState.allViolations,
+      repetitionMetrics: snapshot.repetitionMetrics,
+      detectedViolations: snapshot.allViolations,
       assessmentReport,
+      workingSide: isSeqBilateral ? 'bilateral' : snapshot.lockedWorkingSide,
     });
 
     const persisted = await recordCompletedSession(summary);
-    const localVideoUri = `file:///storage/rehabiq/sessions/${sessionId}.mp4`;
-    onCompleteSession(persisted, localVideoUri);
+    onCompleteSession(
+      persisted,
+      localVideoUri ?? `file:///storage/rehabiq/sessions/${persisted.session_id}.mp4`,
+    );
   };
 
   const displayExerciseTitle = isUr
@@ -386,6 +538,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
     <View style={styles.safeArea}>
       <TouchableOpacity
         activeOpacity={0.99}
+        disabled={!sessionLaterality.isValid}
         style={styles.cameraContainer}
         onLayout={e => {
           const { width, height } = e.nativeEvent.layout;
@@ -397,11 +550,46 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
         {/* Real Live Camera Preview */}
         {device != null ? (
           <Camera
+            ref={cameraRef}
             style={StyleSheet.absoluteFill}
             device={device}
-            isActive={!isPausedByUser}
+            isActive={!isPausedByUser && sessionLaterality.isValid}
+            video={true}
+            audio={false}
             format={format}
             frameProcessor={frameProcessor}
+            onInitialized={() => {
+              if (
+                sessionLaterality.isValid &&
+                !isRecordingRef.current &&
+                cameraRef.current &&
+                typeof cameraRef.current.startRecording === 'function'
+              ) {
+                try {
+                  isRecordingRef.current = true;
+                  cameraRef.current.startRecording({
+                    onRecordingFinished: video => {
+                      isRecordingRef.current = false;
+                      const uri = video?.path
+                        ? video.path.startsWith('file://')
+                          ? video.path
+                          : `file://${video.path}`
+                        : null;
+                      recordedVideoUriRef.current = uri;
+                      recordingStopResolverRef.current?.(uri);
+                      recordingStopResolverRef.current = null;
+                    },
+                    onRecordingError: () => {
+                      isRecordingRef.current = false;
+                      recordingStopResolverRef.current?.(null);
+                      recordingStopResolverRef.current = null;
+                    },
+                  });
+                } catch {
+                  isRecordingRef.current = false;
+                }
+              }
+            }}
           />
         ) : (
           <View style={[StyleSheet.absoluteFill, styles.cameraPlaceholder]}>
@@ -422,7 +610,187 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           containerHeight={viewportDims.height}
           activeViolations={ruleState.activeViolations}
           liveAngles={latestAnalysis?.isReliable ? latestAnalysis.displayAngles : undefined}
+          angleOverlayConfig={
+            isSupportedExerciseId(exercise.exercise_id)
+              ? {
+                  exerciseId: exercise.exercise_id,
+                  targetAngleDeg: targetRangeDeg,
+                  preferredSide:
+                    bilateralWorkflow.mode === 'SEQUENTIAL_BILATERAL'
+                      ? bilateralWorkflow.activeSide
+                      : (lockedWorkingSide ?? ruleState.activeSide),
+                  language,
+                  circumductionSweepDeg:
+                    exercise.exercise_id === 3
+                      ? ruleState.currentRepPeakAngleDeg
+                      : undefined,
+                }
+              : null
+          }
         />
+
+        {pendingTargetRangeDeg !== null ? (
+          <View
+            testID="pending-target-angle-banner"
+            style={{
+              position: 'absolute',
+              top: 108,
+              left: 16,
+              right: 16,
+              backgroundColor: 'rgba(15, 23, 42, 0.92)',
+              borderColor: '#F59E0B',
+              borderWidth: 1,
+              borderRadius: 12,
+              padding: 12,
+              zIndex: 25,
+            }}>
+            <Text style={{ color: '#FDE68A', fontSize: 12, fontWeight: '700' }}>
+              {language === 'ur'
+                ? `فزیوتھراپسٹ نے نیا ہدف زاویہ ${pendingTargetRangeDeg}° مقرر کیا ہے (موجودہ: ${activeTargetRangeDeg}°)`
+                : `Therapist updated target angle to ${pendingTargetRangeDeg}° (active: ${activeTargetRangeDeg}°)`}
+            </Text>
+            <Text style={{ color: '#E2E8F0', fontSize: 11, marginTop: 3 }}>
+              {ruleState.phase === 'REST'
+                ? language === 'ur'
+                  ? 'نیا ہدف محفوظ طریقے سے لاگو کرنے کے لیے نیچے ٹیپ کریں۔'
+                  : 'Tap below to apply the new target angle before your next repetition.'
+                : language === 'ur'
+                  ? 'موجودہ ریپیٹیشن مکمل ہونے تک پرانا ہدف فعال رہے گا۔'
+                  : 'Current repetition will finish with the existing target before applying.'}
+            </Text>
+            {ruleState.phase === 'REST' ? (
+              <TouchableOpacity
+                testID="apply-pending-target-angle-btn"
+                onPress={() => {
+                  applyPendingTargetAngleUpdate();
+                }}
+                style={{
+                  marginTop: 8,
+                  alignSelf: 'flex-start',
+                  backgroundColor: '#10B981',
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                }}>
+                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>
+                  {language === 'ur' ? `نیا ہدف (${pendingTargetRangeDeg}°) لاگو کریں` : `Apply ${pendingTargetRangeDeg}° Target`}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+
+        {debugMode ? (
+          <View style={styles.sideDebugBadge} pointerEvents="none">
+            <Text style={styles.sideDebugText}>
+              {`Exercise: ${exercise.name} | Prescription: ${exercise.assignment?.laterality ?? 'LEGACY_UNSPECIFIED'} | SelectedSide: ${selectedSideOption ?? '—'} | LockedSide: ${lockedWorkingSide ?? 'UNLOCKED'} | SideLockStatus: ${workingSideLock?.status ?? 'PENDING'}`}
+            </Text>
+          </View>
+        ) : null}
+
+        {/* Non-interactive informational active-side pill for LEFT_ONLY / RIGHT_ONLY */}
+        {workingSideConfirmed &&
+        (bilateralWorkflow.mode === 'LEFT_ONLY' ||
+          bilateralWorkflow.mode === 'RIGHT_ONLY') ? (
+          <View
+            style={[styles.bilateralHudCard, { paddingVertical: 8 }]}
+            pointerEvents="none"
+            testID="active-side-info-badge">
+            <View style={styles.bilateralActivePill}>
+              <Text style={styles.bilateralActivePillText}>
+                {bilateralWorkflow.activeSide === 'left'
+                  ? selectedLimbNoun === 'arm'
+                    ? strings.bilateral.leftArmActive
+                    : strings.bilateral.leftLegActive
+                  : selectedLimbNoun === 'arm'
+                    ? strings.bilateral.rightArmActive
+                    : strings.bilateral.rightLegActive}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Sequential Bilateral Workflow HUD (Active Side Badge + Separate LEFT/RIGHT Progress + Transition Banner) */}
+        {workingSideConfirmed &&
+        bilateralWorkflow.mode === 'SEQUENTIAL_BILATERAL' ? (
+          <View style={styles.bilateralHudCard} testID="bilateral-progress-card">
+            <View style={styles.bilateralActivePill}>
+              <Text style={styles.bilateralActivePillText} testID="bilateral-active-side-label">
+                {bilateralWorkflow.activeSide === 'left'
+                  ? selectedLimbNoun === 'arm'
+                    ? strings.bilateral.leftArmActive
+                    : strings.bilateral.leftLegActive
+                  : selectedLimbNoun === 'arm'
+                    ? strings.bilateral.rightArmActive
+                    : strings.bilateral.rightLegActive}
+              </Text>
+            </View>
+            <View style={styles.bilateralSideRows}>
+              <View style={styles.bilateralSideRow}>
+                <Text style={styles.bilateralSideName}>
+                  {selectedLimbNoun === 'arm'
+                    ? strings.bilateral.leftArmLabel
+                    : strings.bilateral.leftLegLabel}
+                </Text>
+                <Text style={styles.bilateralSideCount} testID="bilateral-left-progress">
+                  {bilateralWorkflow.currentSetLeftReps} / {bilateralWorkflow.targetRepsPerSide} —{' '}
+                  {bilateralWorkflow.currentSetLeftReps >= bilateralWorkflow.targetRepsPerSide
+                    ? strings.bilateral.statusCompleted
+                    : bilateralWorkflow.phase === 'ACTIVE_LEFT'
+                      ? strings.bilateral.statusInProgress
+                      : strings.bilateral.statusWaiting}
+                </Text>
+              </View>
+              <View style={styles.bilateralSideRow}>
+                <Text style={styles.bilateralSideName}>
+                  {selectedLimbNoun === 'arm'
+                    ? strings.bilateral.rightArmLabel
+                    : strings.bilateral.rightLegLabel}
+                </Text>
+                <Text style={styles.bilateralSideCount} testID="bilateral-right-progress">
+                  {bilateralWorkflow.currentSetRightReps} / {bilateralWorkflow.targetRepsPerSide} —{' '}
+                  {bilateralWorkflow.currentSetRightReps >= bilateralWorkflow.targetRepsPerSide
+                    ? strings.bilateral.statusCompleted
+                    : bilateralWorkflow.phase === 'ACTIVE_RIGHT'
+                      ? strings.bilateral.statusInProgress
+                      : strings.bilateral.statusWaiting}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.bilateralOverallStatus}>
+              {bilateralWorkflow.currentSetLeftReps >= bilateralWorkflow.targetRepsPerSide &&
+              bilateralWorkflow.currentSetRightReps >= bilateralWorkflow.targetRepsPerSide
+                ? strings.bilateral.overallSetComplete
+                : strings.bilateral.overallSetInProgress}
+            </Text>
+            {bilateralWorkflow.phase === 'TRANSITION_TO_RIGHT' ||
+            bilateralWorkflow.phase === 'SET_COMPLETE_TRANSITION' ? (
+              <View style={styles.bilateralTransitionBanner} testID="bilateral-transition-banner">
+                <Text style={styles.bilateralTransitionTitle}>
+                  {bilateralWorkflow.phase === 'TRANSITION_TO_RIGHT'
+                    ? strings.bilateral.switchToRightTitle
+                    : strings.bilateral.switchToLeftNextSetTitle}
+                </Text>
+                {bilateralWorkflow.lastAnnouncement ? (
+                  <Text style={styles.bilateralTransitionBody}>
+                    {isUr
+                      ? bilateralWorkflow.lastAnnouncement.textUr
+                      : bilateralWorkflow.lastAnnouncement.textEn}
+                  </Text>
+                ) : null}
+                <TouchableOpacity
+                  testID="bilateral-continue-btn"
+                  accessibilityRole="button"
+                  style={styles.bilateralContinueBtn}
+                  onPress={() => continueBilateralTransition()}>
+                  <Text style={styles.bilateralContinueBtnText}>
+                    {strings.bilateral.continueNow}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Minimal Translucent Top HUD Bar (Clear Dynamic Island) */}
         <View
@@ -445,16 +813,23 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
               </Text>
             ) : null}
             <Text style={styles.setSubtitle}>
-              {strings.liveTracking.setPrefix} {currentSet}{' '}
+              {strings.liveTracking.setPrefix}{' '}
+              {bilateralWorkflow.mode === 'SEQUENTIAL_BILATERAL'
+                ? bilateralWorkflow.currentSet
+                : currentSet}{' '}
               {strings.liveTracking.ofLabel} {totalSets} •{' '}
-              {strings.liveTracking.targetPrefix} {targetRangeDeg}° (
-              {ruleState.lastMeasuredAngleDeg}°)
-              {rehab246State.isSupportedExercise && rehab246State.paperExerciseCode
-                ? ` • REHAB24-6 ${rehab246State.paperExerciseCode}`
-                : mobiphysioV2State.isSupportedExercise &&
-                    mobiphysioV2State.paperExerciseCode
-                  ? ` • MobiPhysio ${mobiphysioV2State.paperExerciseCode}`
-                  : ''}
+              {strings.liveTracking.targetPrefix}{' '}
+              {exercise.exercise_id === 3 ? 360 : targetRangeDeg}°
+              {debugMode
+                ? ` (${ruleState.lastMeasuredAngleDeg}°)${
+                    rehab246State.isSupportedExercise && rehab246State.paperExerciseCode
+                      ? ` • REHAB24-6 ${rehab246State.paperExerciseCode}`
+                      : mobiphysioV2State.isSupportedExercise &&
+                          mobiphysioV2State.paperExerciseCode
+                        ? ` • MobiPhysio ${mobiphysioV2State.paperExerciseCode}`
+                        : ''
+                  }`
+                : ''}
             </Text>
           </View>
 
@@ -488,6 +863,19 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
               onPress={() => setCameraPosition(prev => (prev === 'front' ? 'back' : 'front'))}>
               <Text style={styles.flipCameraIcon}>🔄</Text>
             </TouchableOpacity>
+
+            {onCancel ? (
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={isUr ? 'واپس جائیں' : 'Go back'}
+                testID="live-tracking-back-btn"
+                style={styles.flipCameraBtn}
+                onPress={handleGoBack}>
+                <Text style={[styles.flipCameraIcon, { color: '#FFFFFF', fontWeight: '800' }]}>
+                  ✕
+                </Text>
+              </TouchableOpacity>
+            ) : null}
 
             <View style={styles.liveBadge}>
               <View style={styles.liveDot} />
@@ -555,38 +943,56 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
                 testID="rehab246-quality-score"
                 style={[
                   styles.aiQualityPill,
-                  rehab246State.prediction === 'correct'
-                    ? styles.rehab246CorrectPill
-                    : styles.rehab246IncorrectPill,
+                  rehab246State.isRepResultLocked
+                    ? rehab246State.lastAccepted
+                      ? styles.rehab246CorrectPill
+                      : styles.rehab246IncorrectPill
+                    : rehab246State.prediction === 'correct'
+                      ? styles.rehab246CorrectPill
+                      : styles.rehab246IncorrectPill,
                 ]}>
                 <View style={styles.aiQualityHeaderRow}>
-                  <Text style={styles.rehab246BadgeLabel}>
-                    {strings.liveTracking.rehab246Label} {rehab246State.paperExerciseCode}
-                  </Text>
+                  {debugMode ? (
+                    <Text style={styles.rehab246BadgeLabel}>
+                      {strings.liveTracking.rehab246Label} {rehab246State.paperExerciseCode}
+                    </Text>
+                  ) : null}
                   <Text
                     style={[
                       styles.rehab246VerdictText,
-                      rehab246State.prediction === 'correct'
+                      (rehab246State.isRepResultLocked
+                        ? rehab246State.lastAccepted
+                        : rehab246State.prediction === 'correct')
                         ? styles.rehab246CorrectText
                         : styles.rehab246IncorrectText,
                     ]}>
-                    {rehab246State.prediction === 'correct'
-                      ? strings.liveTracking.rehab246Correct
-                      : strings.liveTracking.rehab246Incorrect}
-                  </Text>
-                  <Text style={styles.aiQualityScoreValue}>
-                    {rehab246State.correctnessPercent !== null
-                      ? `${rehab246State.correctnessPercent.toFixed(0)}%`
-                      : `${(rehab246State.correctnessProbability * 100).toFixed(0)}%`}
+                    {rehab246State.isRepResultLocked
+                      ? rehab246State.lastAccepted
+                        ? isUr
+                          ? 'قبول شدہ ✓'
+                          : 'Accepted ✓'
+                        : isUr
+                          ? 'دوبارہ کوشش کریں'
+                          : 'Not Counted'
+                      : rehab246State.prediction === 'correct'
+                        ? strings.liveTracking.rehab246Correct
+                        : strings.liveTracking.rehab246Incorrect}
                   </Text>
                 </View>
-                <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
-                  {`${strings.liveTracking.aiResearchNote}${
-                    rehab246State.lastLatencyMs !== null
-                      ? ` • ${rehab246State.lastLatencyMs} ms`
-                      : ''
-                  }`}
-                </Text>
+                {rehab246State.isRepResultLocked && !rehab246State.lastAccepted ? (
+                  <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                    {rehab246State.lastRejectionReason ??
+                      (isUr ? 'فارم درست کریں' : 'Check form')}
+                  </Text>
+                ) : debugMode ? (
+                  <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                    {`Attempt #${rehab246State.evaluatedRepIndex ?? '--'} • AI ${(rehab246State.correctnessProbability * 100).toFixed(0)}%${
+                      rehab246State.lastLatencyMs !== null
+                        ? ` • ${rehab246State.lastLatencyMs} ms`
+                        : ''
+                    }`}
+                  </Text>
+                ) : null}
               </View>
             ) : (
               <View
@@ -621,10 +1027,12 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
                     : styles.rehab246IncorrectPill,
                 ]}>
                 <View style={styles.aiQualityHeaderRow}>
-                  <Text style={styles.rehab246BadgeLabel}>
-                    {strings.liveTracking.mobiphysioV2Label}{' '}
-                    {mobiphysioV2State.paperExerciseCode}
-                  </Text>
+                  {debugMode ? (
+                    <Text style={styles.rehab246BadgeLabel}>
+                      {strings.liveTracking.mobiphysioV2Label}{' '}
+                      {mobiphysioV2State.paperExerciseCode}
+                    </Text>
+                  ) : null}
                   <Text
                     style={[
                       styles.rehab246VerdictText,
@@ -636,28 +1044,25 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
                       ? strings.liveTracking.mobiphysioV2Correct
                       : strings.liveTracking.mobiphysioV2Incorrect}
                   </Text>
-                  <Text style={styles.aiQualityScoreValue}>
-                    {mobiphysioV2State.correctnessPercent !== null
-                      ? `${mobiphysioV2State.correctnessPercent.toFixed(0)}%`
-                      : `${(mobiphysioV2State.correctnessProbability * 100).toFixed(0)}%`}
-                  </Text>
                 </View>
-                <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
-                  {`EAAQ ${
-                    mobiphysioV2State.predictedEaaqScore !== null
-                      ? mobiphysioV2State.predictedEaaqScore.toFixed(0)
-                      : '--'
-                  }/100${
-                    mobiphysioV2State.primaryFactorsAvgPct !== null &&
-                    mobiphysioV2State.controlFactorsAvgPct !== null
-                      ? ` • PF ${mobiphysioV2State.primaryFactorsAvgPct.toFixed(0)}% • CF ${mobiphysioV2State.controlFactorsAvgPct.toFixed(0)}%`
-                      : ''
-                  }${
-                    mobiphysioV2State.lastLatencyMs !== null
-                      ? ` • ${mobiphysioV2State.lastLatencyMs} ms`
-                      : ''
-                  }`}
-                </Text>
+                {debugMode ? (
+                  <Text style={[styles.aiQualitySubText, isUr && styles.textRight]}>
+                    {`EAAQ ${
+                      mobiphysioV2State.predictedEaaqScore !== null
+                        ? mobiphysioV2State.predictedEaaqScore.toFixed(0)
+                        : '--'
+                    }/100${
+                      mobiphysioV2State.primaryFactorsAvgPct !== null &&
+                      mobiphysioV2State.controlFactorsAvgPct !== null
+                        ? ` • PF ${mobiphysioV2State.primaryFactorsAvgPct.toFixed(0)}% • CF ${mobiphysioV2State.controlFactorsAvgPct.toFixed(0)}%`
+                        : ''
+                    }${
+                      mobiphysioV2State.lastLatencyMs !== null
+                        ? ` • ${mobiphysioV2State.lastLatencyMs} ms`
+                        : ''
+                    }`}
+                  </Text>
+                ) : null}
               </View>
             ) : (
               <View
@@ -724,8 +1129,9 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           )}
         </View>
 
-        {/* Live Biomechanical Joint Angles Strip (REHAB24-6 Ex4/Ex5/Ex6 & Supported Exercises) */}
-        {latestAnalysis?.isReliable &&
+        {/* Live Biomechanical Joint Angles Strip (Developer Diagnostics Mode only) */}
+        {debugMode &&
+        latestAnalysis?.isReliable &&
         latestAnalysis.displayAngles &&
         latestAnalysis.displayAngles.length > 0 ? (
           <View testID="live-angles-strip" style={styles.anglesStripRow}>
@@ -745,7 +1151,8 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </View>
         ) : null}
 
-        {/* Session State, Movement Phase & Protocol Governance Strip */}
+        {/* Session State, Movement Phase & Protocol Governance Strip (Developer Mode only) */}
+        {debugMode ? (
         <View style={styles.sessionMetaRow}>
           <View testID="live-session-state-pill" style={styles.sessionStatePill}>
             <Text style={styles.sessionStateText}>
@@ -769,6 +1176,7 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
             </View>
           ) : null}
         </View>
+        ) : null}
 
         {/* Starting Position Brief Instruction when in Ready state */}
         {activeProtocol && sessionState === 'ready' ? (
@@ -792,18 +1200,37 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </View>
         ) : null}
 
-        {/* Real-time Diagnostic HUD with Real-time Wrist Coordinates */}
+        {/* Real-time Diagnostic HUD (Developer Mode only — hidden in normal patient view) */}
+        {debugMode ? (
         <View style={styles.diagHudContainer}>
-          <Text style={styles.diagHudText}>
+          <Text testID="live-debug-hud" style={styles.diagHudText}>
             {`📸 ${cameraPosition.toUpperCase()} | 👤 ${diagInfo.peopleCount} | 🦴 ${diagInfo.jointsCount}/17 | ⭐ ${(diagInfo.avgConf * 100).toFixed(0)}% | ${diagInfo.fps} FPS` +
-              (currentFrame?.joints['left_wrist'] && !currentFrame.joints['left_wrist'].isMissing
-                ? `\nLW: y=${currentFrame.joints['left_wrist'].y.toFixed(2)} | RW: y=${currentFrame.joints['right_wrist']?.y.toFixed(2) ?? '--'} | LA: y=${currentFrame.joints['left_ankle']?.y.toFixed(2) ?? '--'}`
-                : '')}
+              (typeof __DEV__ !== 'undefined' && __DEV__ && ruleState.debugTelemetry?.rehab246
+                ? (() => {
+                    const r = ruleState.debugTelemetry.rehab246;
+                    return (
+                      `\n${r.exerciseName} (EX#${ruleState.debugTelemetry.exerciseId}) | Attempt:${r.attemptId ?? '--'} | Tracking:${r.trackingQuality}` +
+                      `\nPhase:${r.phase} | Start:${r.startAngleDeg}° | Cur:${r.currentAngleDeg}° | Peak:${r.peakAngleDeg}° | Target:${r.targetAngleDeg}°` +
+                      `\nTargetReached:${r.targetReached ? 'YES' : 'NO'} | ReturnDetected:${r.returnDetected ? 'YES' : 'NO'} | CycleComplete:${r.cycleCompleted ? 'YES' : 'NO'}` +
+                      `\nFormScore:${r.formScore !== null ? `${r.formScore}%` : '--'} | Decision:${r.decision} | Reason:${r.rejectionReason}` +
+                      `\nRep:${r.acceptedReps}/${r.targetReps} | Retry:${r.rejectedAttempts} | Trk:${ruleState.debugTelemetry.trunkInclinationDeg ?? '--'}° | Side:${ruleState.debugTelemetry.activeSide}`
+                    );
+                  })()
+                : typeof __DEV__ !== 'undefined' && __DEV__ && ruleState.debugTelemetry
+                  ? `\nEX#${ruleState.debugTelemetry.exerciseId} | QG:${ruleState.debugTelemetry.qualityGateReady ? 'OK' : 'NO'} (${ruleState.debugTelemetry.qualityGateReason.slice(0, 26)}) | Rel:${ruleState.debugTelemetry.frameReliable ? 'Y' : 'N'}` +
+                    `\nStart:${ruleState.debugTelemetry.startPositionValid ? 'Y' : 'N'} | Ph:${ruleState.debugTelemetry.phase} | Ang:${ruleState.debugTelemetry.measuredAngleDeg}° (Pk:${ruleState.debugTelemetry.peakAngleDeg}°/${ruleState.debugTelemetry.peakThresholdDeg}°) | Dir:${ruleState.debugTelemetry.movementDirection}` +
+                    `\nSide:${ruleState.debugTelemetry.activeSide} | Elb:${ruleState.debugTelemetry.elbowAngleDeg ?? '--'}° | Trk:${ruleState.debugTelemetry.trunkInclinationDeg ?? '--'}° | Swp:${ruleState.debugTelemetry.accumulatedSweepDeg}°/E:${ruleState.debugTelemetry.elbowSweepDeg}° Q:${ruleState.debugTelemetry.quadrantsVisited} C:${ruleState.debugTelemetry.circularityRatio}` +
+                    `\nRej:${ruleState.debugTelemetry.validatorRejectionReason} | St:${ruleState.debugTelemetry.attemptState} VPk:${ruleState.debugTelemetry.validPeakObserved ? 'Y' : 'N'} Rev:${ruleState.debugTelemetry.directionReversals} | Rep:${ruleState.debugTelemetry.completedRepCount}(UI:${ruleState.repCount}) Ret:${ruleState.debugTelemetry.rejectedCount}` +
+                    `\n${ruleState.debugTelemetry.jointCoords}`
+                  : currentFrame?.joints['left_wrist'] && !currentFrame.joints['left_wrist'].isMissing
+                    ? `\nLW: y=${currentFrame.joints['left_wrist'].y.toFixed(2)} | RW: y=${currentFrame.joints['right_wrist']?.y.toFixed(2) ?? '--'} | LA: y=${currentFrame.joints['left_ankle']?.y.toFixed(2) ?? '--'}`
+                    : '')}
           </Text>
         </View>
+        ) : null}
 
-        {/* Multi-Person Patient Focus Lock Banner & Controls */}
-        {focusStatus === 'explicit_locked' && (
+        {/* Multi-Person Patient Focus Lock Banner (Developer Mode only) */}
+        {debugMode && focusStatus === 'explicit_locked' && (
           <View style={styles.focusLockBar}>
             <View style={styles.focusLockPill}>
               <Text style={styles.focusLockText}>
@@ -1078,11 +1505,147 @@ export const LiveExerciseTrackingScreen: React.FC<LiveExerciseTrackingScreenProp
           </TouchableOpacity>
         </View>
       </TouchableOpacity>
+      {!sessionLaterality.isValid ? (
+        <View
+          style={styles.sideSelectionOverlay}
+          pointerEvents="auto"
+          testID="missing-laterality-notice">
+          <View style={styles.sideSelectionCard} pointerEvents="auto">
+            <Text style={styles.sideSelectionTitle}>
+              {isUr
+                ? `فزیوتھراپسٹ کی ہدایت درکار ہے — ${displayExerciseTitle}`
+                : `Therapist Side Assignment Required — ${displayExerciseTitle}`}
+            </Text>
+            <Text style={styles.sideSelectionBody}>
+              {isUr
+                ? `اس ورزش کے لیے آپ کے فزیوتھراپسٹ نے ابھی ${selectedLimbNounUr} (بایاں، دایاں، یا دونوں) مقرر نہیں کیا۔ براہ کرم اپنے فزیوتھراپسٹ سے رابطہ کریں۔`
+                : `Your physiotherapist has not configured a valid working ${selectedLimbNoun} for this assignment yet. Please ask your physiotherapist to set Left, Right, or Both in the Therapist Dashboard.`}
+            </Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={isUr ? 'واپس جائیں' : 'GO BACK'}
+              testID="missing-laterality-go-back-btn"
+              activeOpacity={0.8}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              style={styles.sideStartButton}
+              onPress={handleGoBack}>
+              <Text style={styles.sideStartButtonText}>
+                {isUr ? 'واپس جائیں' : 'GO BACK'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  sideSelectionOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 9999,
+    elevation: 9999,
+    backgroundColor: 'rgba(15, 23, 42, 0.92)',
+    justifyContent: 'center',
+    padding: 22,
+  },
+  sideSelectionCard: {
+    backgroundColor: RehabIQTheme.colors.surface,
+    borderRadius: 22,
+    padding: 22,
+    gap: 14,
+  },
+  sideSelectionTitle: {
+    color: RehabIQTheme.colors.textPrimary,
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  sideSelectionBody: {
+    color: RehabIQTheme.colors.textSecondary,
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  sideChoiceRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  sideChoiceButton: {
+    flex: 1,
+    minHeight: 52,
+    borderWidth: 1,
+    borderColor: RehabIQTheme.colors.border,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sideChoiceButtonSelected: {
+    borderColor: RehabIQTheme.colors.primary,
+    backgroundColor: RehabIQTheme.colors.primaryLight,
+  },
+  sideChoiceText: {
+    color: RehabIQTheme.colors.textSecondary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  sideChoiceTextSelected: {
+    color: RehabIQTheme.colors.primary,
+  },
+  sideConfirmationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+  },
+  sideConfirmationMark: {
+    color: RehabIQTheme.colors.primary,
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  sideConfirmationText: {
+    color: RehabIQTheme.colors.textSecondary,
+    fontSize: 13,
+    flex: 1,
+  },
+  sideLockNotice: {
+    color: RehabIQTheme.colors.primary,
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 19,
+  },
+  sideStartButton: {
+    minHeight: 52,
+    borderRadius: 14,
+    backgroundColor: RehabIQTheme.colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sideStartButtonDisabled: {
+    opacity: 0.45,
+  },
+  sideStartButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  sideDebugBadge: {
+    position: 'absolute',
+    top: 108,
+    left: 12,
+    right: 12,
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    zIndex: 25,
+  },
+  sideDebugText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
+  },
   safeArea: {
     flex: 1,
     minHeight: 0,
@@ -1775,5 +2338,90 @@ const styles = StyleSheet.create({
     color: '#FEF3C7',
     fontSize: 11.5,
     lineHeight: 16,
+  },
+  bilateralHudCard: {
+    position: 'absolute',
+    top: 222,
+    left: 14,
+    right: 14,
+    zIndex: 18,
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.45)',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  bilateralActivePill: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(16, 185, 129, 0.25)',
+    borderWidth: 1,
+    borderColor: '#34D399',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginBottom: 6,
+  },
+  bilateralActivePillText: {
+    color: '#6EE7B7',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  bilateralSideRows: {
+    gap: 3,
+  },
+  bilateralSideRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  bilateralSideName: {
+    color: '#E2E8F0',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  bilateralSideCount: {
+    color: '#BAE6FD',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  bilateralOverallStatus: {
+    color: '#94A3B8',
+    fontSize: 10.5,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  bilateralTransitionBanner: {
+    marginTop: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(6, 78, 59, 0.92)',
+    borderWidth: 1,
+    borderColor: '#34D399',
+  },
+  bilateralTransitionTitle: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+    marginBottom: 3,
+  },
+  bilateralTransitionBody: {
+    color: '#D1FAE5',
+    fontSize: 11.5,
+    lineHeight: 16,
+    marginBottom: 8,
+  },
+  bilateralContinueBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#10B981',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  bilateralContinueBtnText: {
+    color: '#064E3B',
+    fontSize: 11.5,
+    fontWeight: '800',
   },
 });

@@ -91,6 +91,7 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
   const [matchResult, setMatchResult] = useState<PoseMatchResult | null>(null);
   const setupStreakRef = useRef<number>(0);
   const isStartingRef = useRef<boolean>(false);
+  const autoStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stabilityTrackerRef = useRef<CalibrationStabilityTracker>(
     new CalibrationStabilityTracker(25),
   );
@@ -98,9 +99,20 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
 
   useEffect(() => {
     void requestAndVerifyCameraAccess().then(setCameraHardware);
+    return () => {
+      if (autoStartTimerRef.current) {
+        clearTimeout(autoStartTimerRef.current);
+        autoStartTimerRef.current = null;
+      }
+    };
   }, []);
 
   const handleRecalibrate = useCallback(() => {
+    if (autoStartTimerRef.current) {
+      clearTimeout(autoStartTimerRef.current);
+      autoStartTimerRef.current = null;
+    }
+    isStartingRef.current = false;
     setCalibratedReference(null);
     setWorkflowState('SEARCHING_FOR_CORRECT_POSITION');
     setPendingStart(false);
@@ -253,7 +265,10 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
         setWorkflowState('POSITION_STABLE');
       }
 
-      if (setupStreakRef.current >= 45) {
+      if (
+        setupStreakRef.current >= 45 &&
+        focusStatus !== 'multiple_need_selection'
+      ) {
         const ref = createCalibratedReference(
           currentFrame,
           exercise,
@@ -263,12 +278,13 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
         );
         if (ref) {
           setCalibratedReference(ref);
-          setWorkflowState('START_BUTTON_ENABLED');
-          setPendingStart(false);
+          setWorkflowState('POSITION_MATCHED');
+          // Automatically arm session launch once calibrated position is stably held
+          setPendingStart(true);
           stabilityTrackerRef.current.reset();
           void azureSpeechService.speakCue(
-            'Starting position saved. Press Start Exercise when ready.',
-            'شروع کرنے کی پوزیشن محفوظ ہو گئی۔ جب چاہیں سٹارٹ دبائیں',
+            'Starting position matched. Hold still to begin.',
+            'ابتدائی پوزیشن درست ہے۔ شروع کرنے کے لیے ایک لمحہ ساکت رہیں۔',
             language,
             Date.now(),
             true,
@@ -308,8 +324,12 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
     const trackerOut = stabilityTrackerRef.current.update(match.isMatched);
     setMatchProgress(trackerOut.matchProgress);
 
-    // If user tapped Start Exercise and was waiting for return:
-    if (pendingStart) {
+    // Automatically transition into the active exercise session once calibrated & stably matched
+    // (works consistently across all 8 supported exercises, firing exactly once).
+    if (
+      (pendingStart || workflowState === 'POSITION_MATCHED' || workflowState === 'START_BUTTON_ENABLED') &&
+      focusStatus !== 'multiple_need_selection'
+    ) {
       if (!match.isMatched) {
         setWorkflowState('GUIDING_PATIENT');
         void azureSpeechService.speakCue(
@@ -320,7 +340,6 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
         );
       } else {
         setWorkflowState('POSITION_MATCHED');
-        // When sustained matching occurs for ~25 frames (~1 sec), automatically launch live exercise!
         if (trackerOut.isStable && !isStartingRef.current) {
           isStartingRef.current = true;
           setWorkflowState('EXERCISE_READY');
@@ -331,7 +350,8 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
             Date.now(),
             true,
           );
-          setTimeout(() => {
+          autoStartTimerRef.current = setTimeout(() => {
+            autoStartTimerRef.current = null;
             setWorkflowState('EXERCISING');
             onStartLiveTracking(lockedPersonId);
           }, 350);
@@ -344,6 +364,8 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
     exercise,
     cameraPosition,
     pendingStart,
+    workflowState,
+    focusStatus,
     lockedPersonId,
     language,
     onStartLiveTracking,
@@ -621,7 +643,8 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
           </View>
         )}
 
-        {/* Real-time Diagnostic HUD with Real-time Wrist Coordinates */}
+        {/* Real-time Diagnostic HUD (Developer Mode only) */}
+        {debugMode ? (
         <View style={styles.diagHudContainer}>
           <Text style={styles.diagHudText}>
             {`📸 ${cameraPosition.toUpperCase()} | 👤 ${diagInfo.peopleCount} | 🦴 ${diagInfo.jointsCount}/17 | ⭐ ${(diagInfo.avgConf * 100).toFixed(0)}% | ${diagInfo.fps} FPS` +
@@ -630,6 +653,7 @@ export const CameraSetupScreen: React.FC<CameraSetupScreenProps> = ({
                 : '')}
           </Text>
         </View>
+        ) : null}
 
         <View style={styles.spacer} />
 

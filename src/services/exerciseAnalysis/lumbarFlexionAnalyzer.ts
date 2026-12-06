@@ -125,6 +125,10 @@ export function analyzeLumbarFlexionFrame(
       ? Math.min(leftLegFlexDeg, rightLegFlexDeg)
       : null;
 
+  const effectiveTargetDeg =
+    typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+      ? context.targetAngleDeg
+      : protocol.approved_movement_parameters.target_range_deg ?? 60;
   const displayAngles = [
     {
       key: 'lumbar_hip_flexion',
@@ -132,9 +136,9 @@ export function analyzeLumbarFlexionFrame(
       labelUr: 'لمبر فلیکشن',
       shortLabelEn: 'LUM',
       valueDeg: lumbarFlexionDeg,
-      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 85,
-      targetMinDeg: 55,
-      targetMaxDeg: 115,
+      targetDeg: effectiveTargetDeg,
+      targetMinDeg: Math.min(effectiveTargetDeg, Math.round(effectiveTargetDeg * 0.75)),
+      targetMaxDeg: Math.min(120, effectiveTargetDeg + 25),
       anchorJoint: `${side}_hip` as Joint17Name,
     },
     ...(kneeAngleDeg !== null

@@ -100,7 +100,7 @@ jest.mock('react-native-svg', () => {
 
 describe('RehabIQ Screens & Navigation Runtime Rendering Verification', () => {
   const unlockedLegAbduction: ExerciseWithAssignment = {
-    ...FIXED_12_EXERCISES[5], // #6 Leg Abduction (Standing hip abduction)
+    ...FIXED_12_EXERCISES.find(e => e.exercise_id === 6)!, // #6 Leg Abduction (Standing hip abduction)
     isUnlocked: true,
     assignment: {
       assignment_id: 'assign-ayesha-06',

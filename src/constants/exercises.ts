@@ -4,7 +4,25 @@ import { ExerciseDefinition } from '../types';
  * Fixed library of 12 exercises from Section 7.1 (Table 7.1, page 8) of the RehabIQ FYP Proposal.
  * Do not add or remove exercises from this list.
  */
-export const FIXED_12_EXERCISES: ExerciseDefinition[] = [
+/**
+ * Fixed 8-exercise supported clinical library for the RehabIQ patient app:
+ * 1. Shoulder Abduction (MobiPhysio E01)
+ * 2. Shoulder External Rotation (MobiPhysio E03)
+ * 3. Shoulder Circumduction (MobiPhysio E05)
+ * 5. Hip Flexion (MobiPhysio E07)
+ * 6. Leg Abduction (REHAB24-6 Ex4)
+ * 7. Squat (REHAB24-6 Ex6)
+ * 9. Forward Lunge (REHAB24-6 Ex5)
+ * 10. Lumbar Flexion (MobiPhysio E08)
+ */
+export const SUPPORTED_EXERCISE_IDS = [1, 2, 3, 5, 6, 7, 9, 10] as const;
+export const EXCLUDED_EXERCISE_IDS = [4, 8, 11, 12] as const;
+
+export function isSupportedExerciseId(exerciseId: number): boolean {
+  return (SUPPORTED_EXERCISE_IDS as readonly number[]).includes(exerciseId);
+}
+
+export const SUPPORTED_EXERCISES: ExerciseDefinition[] = [
   {
     exercise_id: 1,
     name: 'Shoulder Abduction',
@@ -94,36 +112,6 @@ export const FIXED_12_EXERCISES: ExerciseDefinition[] = [
     instructions_ur: 'دونوں بازو واضح رکھتے ہوئے کندھے کو آہستہ اور متوازن گول دائرے میں گھمائیں۔',
   },
   {
-    exercise_id: 4,
-    name: 'Arm Raising',
-    name_ur: 'بازو اوپر اٹھانا (آرم ریزنگ)',
-    target_area: 'Shoulder and upper body',
-    typical_context:
-      'Rotator cuff disorders; shoulder pain; difficulty raising the arm',
-    candidate_dataset: 'KIMORE [20]',
-    capture_view: 'Frontal',
-    recommended_camera_setup:
-      'Frontal; include head, shoulders, elbows and hands.',
-    recommended_camera_setup_ur:
-      'سامنے کا منظر؛ سر، کندھے، کہنیاں اور ہاتھ کیمرے میں شامل رکھیں۔',
-    required_joints: [
-      'nose',
-      'left_shoulder',
-      'right_shoulder',
-      'left_elbow',
-      'right_elbow',
-      'left_wrist',
-      'right_wrist',
-    ],
-    default_target_range: 120,
-    default_sets: 3,
-    default_reps: 12,
-    primary_angle_joints: ['left_hip', 'left_shoulder', 'left_wrist'],
-    rest_threshold_deg: 25,
-    instructions_en: 'Raise both arms smoothly overhead while keeping your shoulders level.',
-    instructions_ur: 'کندھوں کو سیدھا رکھتے ہوئے دونوں بازو آہستہ سے سر کے اوپر اٹھائیں۔',
-  },
-  {
     exercise_id: 5,
     name: 'Hip Flexion',
     name_ur: 'کولہے کو آگے موڑنا (ہپ فلیکشن)',
@@ -164,7 +152,7 @@ export const FIXED_12_EXERCISES: ExerciseDefinition[] = [
       'left_ankle',
       'right_ankle',
     ],
-    default_target_range: 45,
+    default_target_range: 50,
     default_sets: 3,
     default_reps: 12,
     primary_angle_joints: ['right_hip', 'left_hip', 'left_ankle'],
@@ -201,28 +189,6 @@ export const FIXED_12_EXERCISES: ExerciseDefinition[] = [
     rest_threshold_deg: 165,
     instructions_en: 'Lower your hips slowly as if sitting into a chair while keeping knees aligned over toes.',
     instructions_ur: 'گھٹنوں کو پنجوں کی سیدھ میں رکھتے ہوئے آہستہ سے کرسی پر بیٹھنے کے انداز میں نیچے جائیں۔',
-  },
-  {
-    exercise_id: 8,
-    name: 'Seated Knee Flexion/Extension',
-    name_ur: 'بیٹھ کر گھٹنا موڑنا اور سیدھا کرنا',
-    target_area: 'Hip and lower limb',
-    typical_context:
-      'Knee osteoarthritis; knee stiffness; recovery after knee replacement',
-    candidate_dataset: '3D-HPE',
-    capture_view: 'Side',
-    recommended_camera_setup:
-      'Side view for project recordings; keep hip, knee and ankle visible.',
-    recommended_camera_setup_ur:
-      'سائیڈ کا منظر؛ کولہا، گھٹنا اور ٹخنہ واضح طور پر فریم میں رکھیں۔',
-    required_joints: ['left_hip', 'left_knee', 'left_ankle'],
-    default_target_range: 170,
-    default_sets: 3,
-    default_reps: 12,
-    primary_angle_joints: ['left_hip', 'left_knee', 'left_ankle'],
-    rest_threshold_deg: 95,
-    instructions_en: 'Sit upright in side view and slowly extend your knee until your leg is straight.',
-    instructions_ur: 'سائیڈ رخ بیٹھ کر گھٹنے کو آہستہ سے مکمل سیدھا کریں اور پھر واپس لائیں۔',
   },
   {
     exercise_id: 9,
@@ -276,48 +242,7 @@ export const FIXED_12_EXERCISES: ExerciseDefinition[] = [
     instructions_en: 'Stand in side view and gently bend your trunk forward within a pain-free range.',
     instructions_ur: 'سائیڈ رخ کھڑے ہو کر بغیر درد کی حد میں کمر کو آہستہ آگے جھکائیں۔',
   },
-  {
-    exercise_id: 11,
-    name: 'Trunk Lateral Bending',
-    name_ur: 'کمر کا سائیڈ میں جھکاؤ (ٹرنک لیٹرل بینڈنگ)',
-    target_area: 'Back and trunk',
-    typical_context:
-      'Low back pain; trunk stiffness; restricted side-bending',
-    candidate_dataset: 'KIMORE [20]',
-    capture_view: 'Frontal',
-    recommended_camera_setup:
-      'Frontal; keep shoulders, pelvis and both sides of trunk visible.',
-    recommended_camera_setup_ur:
-      'سامنے کا منظر؛ کندھے، کولہے اور دھڑ کے دونوں اطراف واضح رکھیں۔',
-    required_joints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
-    default_target_range: 35,
-    default_sets: 3,
-    default_reps: 10,
-    primary_angle_joints: ['left_shoulder', 'left_hip', 'right_hip'],
-    rest_threshold_deg: 88,
-    instructions_en: 'Stand facing the camera and slide one hand down the side of your thigh without twisting.',
-    instructions_ur: 'کیمرے کے سامنے کھڑے ہو کر جسم کو موڑے بغیر ایک طرف آہستہ جھکائیں۔',
-  },
-  {
-    exercise_id: 12,
-    name: 'Trunk Rotation',
-    name_ur: 'دھڑ کی گردش (ٹرنک روٹیشن)',
-    target_area: 'Back and trunk',
-    typical_context:
-      'Low back pain; thoracolumbar stiffness; restricted trunk rotation',
-    candidate_dataset: 'KIMORE [20]',
-    capture_view: 'Frontal or slight oblique',
-    recommended_camera_setup:
-      'Frontal or slight oblique; include shoulders and pelvis.',
-    recommended_camera_setup_ur:
-      'سامنے یا ہلکا ترچھا منظر؛ کندھے اور کولہے فریم میں رکھیں۔',
-    required_joints: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'],
-    default_target_range: 40,
-    default_sets: 3,
-    default_reps: 10,
-    primary_angle_joints: ['left_shoulder', 'right_shoulder', 'right_hip'],
-    rest_threshold_deg: 88,
-    instructions_en: 'Keep your pelvis steady and gently rotate your upper trunk from side to side.',
-    instructions_ur: 'کولہوں کو مستحکم رکھتے ہوئے اپنے دھڑ کے اوپری حصے کو آہستہ گھمائیں۔',
-  },
 ];
+
+/** Backwards-compatible alias referencing the exact 8 supported exercises. */
+export const FIXED_12_EXERCISES: ExerciseDefinition[] = SUPPORTED_EXERCISES;

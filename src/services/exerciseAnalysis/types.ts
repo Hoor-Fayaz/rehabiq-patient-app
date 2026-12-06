@@ -37,6 +37,10 @@ export type AnalysisMovementPhase =
 
 export interface MovementAnalysisContext {
   protocol: ExerciseProtocol;
+  /** Patient-specific therapist-prescribed target angle in degrees (takes precedence over defaults). */
+  targetAngleDeg?: number;
+  /** Immutable anatomical limb selected for the current exercise block. */
+  workingSide?: 'left' | 'right' | 'bilateral';
   recentFrames?: NormalizedPoseFrame[];
   previousResult?: MovementAnalysisResult | null;
 }

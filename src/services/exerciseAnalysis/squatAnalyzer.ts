@@ -18,6 +18,7 @@ function computeBilateralSquatFlexion(frame: NormalizedPoseFrame): {
   rightKneeInteriorDeg: number;
   avgKneeInteriorDeg: number;
   squatFlexionExcursionDeg: number;
+  isSideProfile: boolean;
 } {
   const j = frame.joints;
   const leftKneeInteriorDeg = calculateJointAngleDeg(
@@ -30,15 +31,37 @@ function computeBilateralSquatFlexion(frame: NormalizedPoseFrame): {
     j.right_knee,
     j.right_ankle,
   );
-  const avgKneeInteriorDeg = Math.round(
-    (leftKneeInteriorDeg + rightKneeInteriorDeg) / 2,
-  );
+
+  const hipWidth = Math.abs(j.left_hip.x - j.right_hip.x);
+  const isSideProfile = hipWidth <= 0.07;
+  const leftConf =
+    (j.left_hip.confidence + j.left_knee.confidence + j.left_ankle.confidence) /
+    3;
+  const rightConf =
+    (j.right_hip.confidence +
+      j.right_knee.confidence +
+      j.right_ankle.confidence) /
+    3;
+
+  // In true side view, prefer the higher-confidence near leg when the occluded far leg
+  // has lower tracking confidence, while using the bilateral average in frontal/oblique views.
+  let avgKneeInteriorDeg: number;
+  if (isSideProfile && Math.abs(leftConf - rightConf) >= 0.08) {
+    avgKneeInteriorDeg =
+      leftConf >= rightConf ? leftKneeInteriorDeg : rightKneeInteriorDeg;
+  } else {
+    avgKneeInteriorDeg = Math.round(
+      (leftKneeInteriorDeg + rightKneeInteriorDeg) / 2,
+    );
+  }
+
   const squatFlexionExcursionDeg = Math.max(0, 180 - avgKneeInteriorDeg);
   return {
     leftKneeInteriorDeg,
     rightKneeInteriorDeg,
     avgKneeInteriorDeg,
     squatFlexionExcursionDeg,
+    isSideProfile,
   };
 }
 
@@ -78,6 +101,7 @@ export function analyzeSquatFrame(
     rightKneeInteriorDeg,
     avgKneeInteriorDeg,
     squatFlexionExcursionDeg,
+    isSideProfile,
   } = computeBilateralSquatFlexion(frame);
 
   const hasShoulders =
@@ -138,7 +162,11 @@ export function analyzeSquatFrame(
     }
   }
 
-  const kneeAsymmetryDeg = Math.abs(leftKneeInteriorDeg - rightKneeInteriorDeg);
+  // Only evaluate left-right knee asymmetry when BOTH legs are genuinely unoccluded
+  // in frontal/oblique view; in side profile the far leg is occluded behind the near leg.
+  const kneeAsymmetryDeg = isSideProfile
+    ? 0
+    : Math.abs(leftKneeInteriorDeg - rightKneeInteriorDeg);
 
   const angularVelocity = computeAngularVelocityDegPerSec(
     squatFlexionExcursionDeg,
@@ -193,16 +221,22 @@ export function analyzeSquatFrame(
     movementSmoothness: smoothness,
     trunkInclinationDeg,
     leftRightAsymmetryDeg: kneeAsymmetryDeg,
-    displayAngles: [
+    displayAngles: (() => {
+      const effectiveTargetDeg =
+        typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+          ? context.targetAngleDeg
+          : protocol.approved_movement_parameters.target_range_deg ?? 90;
+      const targetInteriorDeg = Math.max(50, 180 - effectiveTargetDeg);
+      return [
       {
         key: 'knee_flexion',
         labelEn: 'Knee',
         labelUr: 'گھٹنا',
         shortLabelEn: 'KN',
         valueDeg: avgKneeInteriorDeg,
-        targetDeg: 90,
-        targetMinDeg: 70,
-        targetMaxDeg: 110,
+        targetDeg: targetInteriorDeg,
+        targetMinDeg: Math.max(45, targetInteriorDeg - 15),
+        targetMaxDeg: Math.min(165, 180 - Math.round(effectiveTargetDeg * 0.88)),
         anchorJoint: 'right_knee',
       },
       {
@@ -233,7 +267,8 @@ export function analyzeSquatFrame(
         labelUr: 'توازن',
         valueDeg: kneeAsymmetryDeg,
       },
-    ],
+      ];
+    })(),
     measurements: {
       squat_depth_knee_angle_deg: squatFlexionExcursionDeg,
       knee_flexion_angle_deg: avgKneeInteriorDeg,

@@ -244,57 +244,7 @@ export const ExerciseDemonstrationView: React.FC<
       );
     }
 
-    // Exercise 8: Seated Knee Flexion/Extension
-    if (exerciseId === 8) {
-      return (
-        <>
-          {/* Curved knee extension arc */}
-          <Path
-            d="M 182 152 Q 218 134 226 102"
-            stroke={arcColor}
-            strokeWidth={3}
-            fill="none"
-            strokeLinecap="round"
-          />
-          {/* Subtle seat platform */}
-          <Path
-            d="M 118 118 L 158 118 L 158 162"
-            stroke="#CBD5CE"
-            strokeWidth={5}
-            strokeLinecap="round"
-            fill="none"
-          />
-          {/* Seated thigh & extended lower leg */}
-          <Path
-            d="M 136 106 L 178 106 L 222 110"
-            stroke={leggingColor}
-            strokeWidth={14}
-            strokeLinecap="round"
-            fill="none"
-          />
-          {/* Upright torso */}
-          <Path
-            d="M 136 58 L 136 104"
-            stroke={topColor}
-            strokeWidth={20}
-            strokeLinecap="round"
-            fill="none"
-          />
-          {/* Arms resting on seat */}
-          <Path
-            d="M 136 64 L 146 92 L 160 102"
-            stroke={skinTone}
-            strokeWidth={8}
-            strokeLinecap="round"
-            fill="none"
-          />
-          {/* Head */}
-          <Circle cx="136" cy="38" r="12" fill={skinTone} />
-        </>
-      );
-    }
-
-    // Exercises 1, 2, 3, 4, 11, 12: Upper body / Shoulder Abduction, Arm Raising, Trunk Bending
+    // Exercises 1, 2, 3: Upper body / Shoulder Abduction, External Rotation, Circumduction
     return (
       <>
         {/* Overhead curved movement arc (Reference 2 style) */}

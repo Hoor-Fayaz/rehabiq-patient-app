@@ -7,9 +7,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { I18nManager } from 'react-native';
-import { FIXED_12_EXERCISES } from '../constants/exercises';
+import { AppState, AppStateStatus, I18nManager } from 'react-native';
+import { SUPPORTED_EXERCISES } from '../constants/exercises';
 import { getStrings, isRTL as checkIsRTL, LocalizationStrings } from '../localization';
+import { ApiError, apiClient } from '../services/api/apiClient';
 import { authService } from '../services/authentication/authService';
 import { temporalModelService } from '../services/inference/temporalModelService';
 import { exerciseProtocolService } from '../services/protocols/protocolService';
@@ -66,6 +67,9 @@ async function savePersistedLanguage(lang: SupportedLanguage): Promise<void> {
 export interface AppContextValue {
   patient: PatientProfile | null;
   isAuthenticated: boolean;
+  isRestoringSession: boolean;
+  sessionExpiredMessage: string | null;
+  clearSessionExpiredMessage: () => void;
   backendConnected: boolean;
   backendError: string | null;
   language: SupportedLanguage;
@@ -84,6 +88,7 @@ export interface AppContextValue {
   setSelectedTemporalModel: (model: TemporalModelName) => void;
   setVoiceGuidanceEnabled: (enabled: boolean) => void;
   refreshPatientData: () => Promise<void>;
+  refreshAssignments: () => Promise<ExerciseWithAssignment[]>;
   recordCompletedSession: (
     session: ExerciseSessionRecord,
   ) => Promise<ExerciseSessionRecord>;
@@ -102,15 +107,40 @@ export const AppProvider: React.FC<{
   initialLanguage?: SupportedLanguage;
 }> = ({ children, initialLanguage = 'en' }) => {
   const [patient, setPatient] = useState<PatientProfile | null>(null);
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(true);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState<
+    string | null
+  >(null);
   const [backendConnected, setBackendConnected] = useState<boolean>(false);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [language, setLanguageState] =
     useState<SupportedLanguage>(initialLanguage);
   const explicitLanguageChosenRef = useRef<boolean>(false);
+  const languageRef = useRef<SupportedLanguage>(initialLanguage);
+  const sessionExpiryHandledRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
 
-  const [exercises, setExercises] = useState<ExerciseWithAssignment[]>(() =>
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const exercisesRef = useRef<ExerciseWithAssignment[]>(
     resolveExercisesWithAssignments([]),
   );
+  const [exercises, setExercisesState] = useState<ExerciseWithAssignment[]>(
+    () => exercisesRef.current,
+  );
+  const setExercises = useCallback((next: ExerciseWithAssignment[]) => {
+    exercisesRef.current = next;
+    setExercisesState(next);
+  }, []);
   const [sessions, setSessions] = useState<ExerciseSessionRecord[]>([]);
   const [recommendations, setRecommendations] = useState<
     TherapistRecommendation[]
@@ -146,7 +176,72 @@ export const AppProvider: React.FC<{
     setVoiceGuidanceEnabledState(enabled);
   }, []);
 
+  const clearSessionExpiredMessage = useCallback(() => {
+    setSessionExpiredMessage(null);
+  }, []);
+
+  const resetAuthenticatedState = useCallback(() => {
+    setPatient(null);
+    setBackendConnected(false);
+    setBackendError(null);
+    setExercises(
+      SUPPORTED_EXERCISES.map(ex => ({
+        ...ex,
+        assignment: null,
+        isUnlocked: false,
+      })),
+    );
+    setSessions([]);
+    setRecommendations([]);
+  }, [setExercises]);
+
+  /**
+   * Single-flight handler for expired/invalid JWT sessions (either during startup
+   * validation or upon an HTTP 401 on any protected API call).
+   * Clears ONLY invalid auth credentials, prevents repeated 401s / redirect loops,
+   * and navigates cleanly back to the LoginScreen with a localized notice.
+   */
+  const handleSessionExpired = useCallback(() => {
+    if (sessionExpiryHandledRef.current) {
+      return;
+    }
+    sessionExpiryHandledRef.current = true;
+    authService.logout();
+    if (!isMountedRef.current) {
+      return;
+    }
+    resetAuthenticatedState();
+    const localized = getStrings(languageRef.current);
+    setSessionExpiredMessage(localized.auth.sessionExpiredMessage);
+  }, [resetAuthenticatedState]);
+
+  const refreshAssignments = useCallback(async (): Promise<
+    ExerciseWithAssignment[]
+  > => {
+    if (!apiClient.getAccessToken()) {
+      return exercisesRef.current;
+    }
+    try {
+      const assignmentsData = await sessionService.fetchPatientAssignments();
+      const resolved = resolveExercisesWithAssignments(assignmentsData);
+      if (isMountedRef.current) {
+        setExercises(resolved);
+        setBackendConnected(true);
+        setBackendError(null);
+      }
+      return resolved;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+      }
+      return exercisesRef.current;
+    }
+  }, [handleSessionExpired, setExercises]);
+
   const refreshPatientData = useCallback(async () => {
+    if (!apiClient.getAccessToken()) {
+      return;
+    }
     setBackendError(null);
     try {
       const [assignmentsData, sessionsData, recsData] = await Promise.all([
@@ -154,12 +249,22 @@ export const AppProvider: React.FC<{
         sessionService.fetchPatientSessions(),
         sessionService.fetchApprovedRecommendations(),
       ]);
+      if (!isMountedRef.current) {
+        return;
+      }
       void exerciseProtocolService.syncProtocolsFromBackend();
       setExercises(resolveExercisesWithAssignments(assignmentsData));
       setSessions(sessionsData);
       setRecommendations(recsData);
       setBackendConnected(true);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        handleSessionExpired();
+        return;
+      }
+      if (!isMountedRef.current) {
+        return;
+      }
       setBackendConnected(false);
       setBackendError(
         err instanceof Error
@@ -168,25 +273,82 @@ export const AppProvider: React.FC<{
       );
       throw err;
     }
-  }, []);
+  }, [handleSessionExpired, setExercises]);
+
+  // Refresh therapist assignments automatically whenever patient returns to foreground
+  useEffect(() => {
+    if (!patient || !AppState || typeof AppState.addEventListener !== 'function') {
+      return;
+    }
+    const sub = AppState.addEventListener(
+      'change',
+      (nextState: AppStateStatus) => {
+        if (nextState === 'active') {
+          void refreshAssignments();
+        }
+      },
+    );
+    return () => {
+      if (sub && typeof sub.remove === 'function') {
+        sub.remove();
+      }
+    };
+  }, [patient, refreshAssignments]);
+
+  // Register global 401 handler on apiClient so any protected endpoint triggers clean sign-out
+  useEffect(() => {
+    apiClient.setUnauthorizedHandler(() => {
+      handleSessionExpired();
+    });
+    return () => {
+      apiClient.setUnauthorizedHandler(null);
+    };
+  }, [handleSessionExpired]);
 
   useEffect(() => {
+    let cancelled = false;
+
     void loadPersistedLanguage().then(savedLang => {
-      if (savedLang && !explicitLanguageChosenRef.current) {
+      if (!cancelled && savedLang && !explicitLanguageChosenRef.current) {
         setLanguageState(savedLang);
       }
     });
-    void authService.loadPersistedSession().then(session => {
-      if (session) {
-        setPatient(session.patient);
-        setBackendConnected(true);
-        void refreshPatientData().catch(() => {});
-      }
-    });
-  }, [refreshPatientData]);
+
+    void apiClient
+      .initialize()
+      .then(() => {
+        if (cancelled) return null;
+        return authService.restoreValidatedSession();
+      })
+      .then(result => {
+        if (cancelled || !result) return;
+
+        if (result.status === 'valid') {
+          sessionExpiryHandledRef.current = false;
+          setSessionExpiredMessage(null);
+          setPatient(result.patient);
+          setBackendConnected(true);
+          void refreshPatientData().catch(() => {});
+        } else if (result.status === 'expired') {
+          handleSessionExpired();
+        } else if (result.status === 'unreachable') {
+          setBackendConnected(false);
+          setBackendError(result.errorMessage);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsRestoringSession(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handleSessionExpired, refreshPatientData]);
 
   const login = useCallback(
     async (email: string, password: string) => {
+      sessionExpiryHandledRef.current = false;
+      setSessionExpiredMessage(null);
       setBackendError(null);
       const loginResp = await authService.loginPatient(email, password);
       setPatient(loginResp.patient);
@@ -209,19 +371,11 @@ export const AppProvider: React.FC<{
   );
 
   const logout = useCallback(() => {
+    sessionExpiryHandledRef.current = false;
+    setSessionExpiredMessage(null);
     authService.logout();
-    setPatient(null);
-    setBackendConnected(false);
-    setExercises(
-      FIXED_12_EXERCISES.map(ex => ({
-        ...ex,
-        assignment: null,
-        isUnlocked: false,
-      })),
-    );
-    setSessions([]);
-    setRecommendations([]);
-  }, []);
+    resetAuthenticatedState();
+  }, [resetAuthenticatedState]);
 
   const recordCompletedSession = useCallback(
     async (
@@ -237,7 +391,10 @@ export const AppProvider: React.FC<{
           sets_completed: session.sets_completed,
           mean_form_score: session.mean_form_score,
           post_session_pain: session.post_session_pain,
-          repetition_metrics: session.repetition_metrics.map(m => ({
+          working_side: session.working_side,
+          repetition_metrics: session.repetition_metrics
+            .filter(m => m.is_accepted !== false)
+            .map(m => ({
             rep_no: m.rep_no,
             set_no: m.set_no,
             form_score: m.form_score,
@@ -247,6 +404,7 @@ export const AppProvider: React.FC<{
             temporal_classification: m.temporal_classification,
             temporal_model_used: m.temporal_model_used,
             timestamp_ms: m.timestamp_ms,
+            working_side: m.working_side,
           })),
           detected_violations: session.detected_violations,
           ...(session.assessment_report
@@ -256,6 +414,10 @@ export const AppProvider: React.FC<{
         setSessions(prev => [saved, ...prev]);
         return saved;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionExpired();
+          return session;
+        }
         setBackendError(
           err instanceof Error
             ? `Session stored locally until backend reconnects: ${err.message}`
@@ -265,7 +427,7 @@ export const AppProvider: React.FC<{
         return session;
       }
     },
-    [],
+    [handleSessionExpired],
   );
 
   const submitSharingChoice = useCallback(
@@ -296,6 +458,9 @@ export const AppProvider: React.FC<{
     () => ({
       patient,
       isAuthenticated: patient !== null,
+      isRestoringSession,
+      sessionExpiredMessage,
+      clearSessionExpiredMessage,
       backendConnected,
       backendError,
       language,
@@ -314,11 +479,15 @@ export const AppProvider: React.FC<{
       setSelectedTemporalModel,
       setVoiceGuidanceEnabled,
       refreshPatientData,
+      refreshAssignments,
       recordCompletedSession,
       submitSharingChoice,
     }),
     [
       patient,
+      isRestoringSession,
+      sessionExpiredMessage,
+      clearSessionExpiredMessage,
       backendConnected,
       backendError,
       language,
@@ -334,6 +503,7 @@ export const AppProvider: React.FC<{
       setSelectedTemporalModel,
       setVoiceGuidanceEnabled,
       refreshPatientData,
+      refreshAssignments,
       recordCompletedSession,
       submitSharingChoice,
     ],

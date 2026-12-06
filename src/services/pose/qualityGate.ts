@@ -86,22 +86,67 @@ export function evaluateCaptureQualityGate(
     };
   }
 
-  // Check required joints for the selected exercise
+  // Check required joints for the selected exercise.
+  // For side/oblique lower-limb exercises (Squat #7, Forward Lunge #9), allow single-side
+  // leg visibility when in side view where the far leg is naturally occluded behind the near leg.
+  const isSideObliqueLowerLimb =
+    exercise.exercise_id === 7 || exercise.exercise_id === 9;
   const missingRequiredJoints: Joint17Name[] = [];
   const reqVisibleYs: number[] = [];
   const reqVisibleXs: number[] = [];
 
-  for (const jointName of exercise.required_joints) {
+  const isJointReliable = (jointName: Joint17Name): boolean => {
     const joint = frame.joints[jointName];
-    if (
-      !joint ||
-      joint.isMissing ||
-      joint.confidence < CAPTURE_QUALITY_CONSTANTS.MIN_JOINT_CONFIDENCE
-    ) {
-      missingRequiredJoints.push(jointName);
-    } else {
-      reqVisibleXs.push(joint.x);
-      reqVisibleYs.push(joint.y);
+    return Boolean(
+      joint &&
+        !joint.isMissing &&
+        joint.confidence >= CAPTURE_QUALITY_CONSTANTS.MIN_JOINT_CONFIDENCE,
+    );
+  };
+
+  if (isSideObliqueLowerLimb) {
+    const leftLegOk =
+      isJointReliable('left_hip') &&
+      isJointReliable('left_knee') &&
+      isJointReliable('left_ankle');
+    const rightLegOk =
+      isJointReliable('right_hip') &&
+      isJointReliable('right_knee') &&
+      isJointReliable('right_ankle');
+    const hasEitherLeg = leftLegOk || rightLegOk;
+
+    for (const jointName of exercise.required_joints) {
+      const joint = frame.joints[jointName];
+      const isLegJoint =
+        jointName.includes('_hip') ||
+        jointName.includes('_knee') ||
+        jointName.includes('_ankle');
+      const isShoulderJoint = jointName.includes('_shoulder');
+      const hasEitherShoulder =
+        isJointReliable('left_shoulder') || isJointReliable('right_shoulder');
+
+      if (isJointReliable(jointName)) {
+        reqVisibleXs.push(joint.x);
+        reqVisibleYs.push(joint.y);
+      } else if (isLegJoint && hasEitherLeg) {
+        // Far-side leg occluded in side view while near leg is fully visible
+        continue;
+      } else if (isShoulderJoint && hasEitherShoulder) {
+        // Far-side shoulder occluded in side view while near shoulder is visible
+        continue;
+      } else {
+        missingRequiredJoints.push(jointName);
+      }
+    }
+  } else {
+    for (const jointName of exercise.required_joints) {
+      const joint = frame.joints[jointName];
+      if (!isJointReliable(jointName)) {
+        missingRequiredJoints.push(jointName);
+      } else {
+        reqVisibleXs.push(joint.x);
+        reqVisibleYs.push(joint.y);
+      }
     }
   }
 
@@ -179,12 +224,18 @@ export function evaluateCaptureQualityGate(
     }
 
     // Reject if any required joint is cut off at the edge of the viewport
+    // (Allow y up to 0.992 for full-body standing exercises where feet naturally rest near the floor margin.)
+    const isRehab246Standing =
+      exercise.exercise_id === 6 ||
+      exercise.exercise_id === 7 ||
+      exercise.exercise_id === 9;
+    const edgeMin = isRehab246Standing ? 0.01 : 0.02;
+    const edgeMax = isRehab246Standing ? 0.992 : 0.98;
     const isRequiredCutOff =
-      reqVisibleYs.some(y => y < 0.04 || y > 0.96) ||
-      reqVisibleXs.some(x => x < 0.04 || x > 0.96);
+      reqVisibleYs.some(y => y < edgeMin || y > edgeMax) ||
+      reqVisibleXs.some(x => x < edgeMin || x > edgeMax);
 
-    const notCropped =
-      minX > 0.01 && maxX < 0.99 && minY > 0.01 && maxY < 0.99 && !isRequiredCutOff;
+    const notCropped = !isRequiredCutOff;
 
     if (isSupineHorizontal) {
       // Supine posture: body lies horizontally, so validate horizontal span and vertical centering
@@ -193,14 +244,16 @@ export function evaluateCaptureQualityGate(
       distancePassed = !isTooClose && spanX >= 0.25;
       framingPassed = notCropped && !isOffCenter && requiredJointsVisible;
     } else {
-      // Standing posture: retain original vertical bounding-box checks
+      // Standing posture: retain original vertical bounding-box checks with room-edge tolerance for REHAB24-6
       isTooClose =
-        spanY > 0.94 ||
-        (maxY > 0.98 &&
+        spanY > (isRehab246Standing ? 0.96 : 0.94) ||
+        (maxY > edgeMax &&
           missingRequiredJoints.some(
             j => j.includes('ankle') || j.includes('knee'),
           ));
-      isOffCenter = avgX < 0.16 || avgX > 0.84;
+      isOffCenter = isRehab246Standing
+        ? avgX < 0.10 || avgX > 0.90
+        : avgX < 0.16 || avgX > 0.84;
       distancePassed = !isTooClose && spanY >= 0.15;
       framingPassed = notCropped && !isOffCenter && requiredJointsVisible;
     }
@@ -212,10 +265,12 @@ export function evaluateCaptureQualityGate(
   const rightAnkleVisible = Boolean(
     frame.joints['right_ankle'] && !frame.joints['right_ankle'].isMissing,
   );
-  // Side-view / supine exercises may occlude the far-side ankle behind the near leg;
+  // Side-view / side-oblique / supine exercises may occlude the far-side ankle behind the near leg;
   // frontal bilateral lower-limb exercises continue requiring both ankles.
   const anklesVisible =
-    isSupineHorizontal || exercise.capture_view === 'Side'
+    isSupineHorizontal ||
+    exercise.capture_view === 'Side' ||
+    exercise.capture_view === 'Side or front-oblique'
       ? leftAnkleVisible || rightAnkleVisible
       : leftAnkleVisible && rightAnkleVisible;
 

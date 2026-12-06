@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BackHandler,
   Linking,
   SafeAreaView,
   StyleSheet,
@@ -54,12 +55,85 @@ export const AppNavigator: React.FC = () => {
     login,
     logout,
     setLanguage,
+    refreshAssignments,
     recordCompletedSession,
   } = useAppContext();
   const [route, setRoute] = useState<ActiveRoute>({ name: 'Dashboard' });
+  const lastMainScreenRef = useRef<'Dashboard' | 'ExerciseLibrary'>('Dashboard');
   const [scrollOffsetY, setScrollOffsetY] = useState<number | undefined>(
     undefined,
   );
+
+  const resolveLiveExercise = useCallback(
+    (snapshot: ExerciseWithAssignment): ExerciseWithAssignment => {
+      const live = exercises.find(e => e.exercise_id === snapshot.exercise_id);
+      if (live && live.assignment) {
+        return live;
+      }
+      return snapshot;
+    },
+    [exercises],
+  );
+
+  // Refresh therapist assignments immediately whenever opening library, setup, or live tracking
+  useEffect(() => {
+    if (route.name === 'Dashboard' || route.name === 'ExerciseLibrary') {
+      lastMainScreenRef.current = route.name;
+    }
+    if (
+      isAuthenticated &&
+      (route.name === 'ExerciseLibrary' ||
+        route.name === 'CameraSetup' ||
+        route.name === 'LiveTracking')
+    ) {
+      void refreshAssignments();
+    }
+  }, [isAuthenticated, route.name, refreshAssignments]);
+
+  // Hardware Back button handling so patients never get trapped on CameraSetup or LiveTracking
+  useEffect(() => {
+    if (!BackHandler || typeof BackHandler.addEventListener !== 'function') {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (route.name === 'LiveTracking' || route.name === 'CameraSetup') {
+        setScrollOffsetY(undefined);
+        setRoute(
+          lastMainScreenRef.current === 'Dashboard'
+            ? { name: 'Dashboard' }
+            : {
+                name: 'ExerciseLibrary',
+                initialSelectedId: route.exercise.exercise_id,
+              },
+        );
+        return true;
+      }
+      if (
+        route.name === 'ExerciseLibrary' ||
+        route.name === 'SessionSummary' ||
+        route.name === 'RehabIQCoach' ||
+        route.name === 'PatientProfile'
+      ) {
+        setScrollOffsetY(undefined);
+        setRoute({ name: 'Dashboard' });
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      if (sub && typeof sub.remove === 'function') {
+        sub.remove();
+      }
+    };
+  }, [route]);
+
+  // Reset navigation route to Dashboard whenever user logs out or session expires
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setRoute({ name: 'Dashboard' });
+      setScrollOffsetY(undefined);
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const handleDeepLink = async (urlStr: string | null) => {
@@ -192,7 +266,8 @@ export const AppNavigator: React.FC = () => {
     let pollInterval: ReturnType<typeof setInterval> | null = null;
     const isJestEnv =
       typeof process !== 'undefined' && Boolean(process.env?.JEST_WORKER_ID);
-    if (__DEV__ && !isJestEnv) {
+    const isDevRuntime = typeof __DEV__ !== 'undefined' && __DEV__;
+    if (isDevRuntime && !isJestEnv) {
       let lastSeq = -1;
       pollInterval = setInterval(async () => {
         try {
@@ -304,16 +379,24 @@ export const AppNavigator: React.FC = () => {
 
         {route.name === 'CameraSetup' && (
           <CameraSetupScreen
-            exercise={route.exercise}
+            exercise={resolveLiveExercise(route.exercise)}
             onBack={() => {
               setScrollOffsetY(undefined);
-              setRoute({ name: 'ExerciseLibrary' });
+              setRoute(
+                lastMainScreenRef.current === 'Dashboard'
+                  ? { name: 'Dashboard' }
+                  : {
+                      name: 'ExerciseLibrary',
+                      initialSelectedId: route.exercise.exercise_id,
+                    },
+              );
             }}
             onStartLiveTracking={lockedPersonId => {
+              const latestEx = resolveLiveExercise(route.exercise);
               setScrollOffsetY(undefined);
               setRoute({
                 name: 'LiveTracking',
-                exercise: route.exercise,
+                exercise: latestEx,
                 lockedPersonId,
               });
             }}
@@ -322,14 +405,26 @@ export const AppNavigator: React.FC = () => {
 
         {route.name === 'LiveTracking' && (
           <LiveExerciseTrackingScreen
-            exercise={route.exercise}
+            exercise={resolveLiveExercise(route.exercise)}
             initialLockedPersonId={route.lockedPersonId}
+            onCancel={() => {
+              setScrollOffsetY(undefined);
+              setRoute(
+                lastMainScreenRef.current === 'Dashboard'
+                  ? { name: 'Dashboard' }
+                  : {
+                      name: 'ExerciseLibrary',
+                      initialSelectedId: route.exercise.exercise_id,
+                    },
+              );
+            }}
             onCompleteSession={(session, recordedVideoUri) => {
+              const latestEx = resolveLiveExercise(route.exercise);
               setScrollOffsetY(undefined);
               setRoute({
                 name: 'SessionSummary',
                 session,
-                exercise: route.exercise,
+                exercise: latestEx,
                 recordedVideoUri: recordedVideoUri ?? null,
               });
             }}
@@ -339,7 +434,7 @@ export const AppNavigator: React.FC = () => {
         {route.name === 'SessionSummary' && (
           <SessionSummaryScreen
             session={route.session}
-            exercise={route.exercise}
+            exercise={resolveLiveExercise(route.exercise)}
             recordedVideoUri={route.recordedVideoUri}
             scrollToDetails={route.scrollToDetails}
             scrollOffsetY={scrollOffsetY}

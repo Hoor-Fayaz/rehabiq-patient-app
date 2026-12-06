@@ -37,21 +37,17 @@ import { AzureSpeechFeedbackService } from '../src/services/speech/azureSpeechSe
 import { findTappedPersonCandidate } from '../src/utils/geometry';
 
 describe('RehabIQ Patient Mobile Application — Complete Implementation Audit Suite', () => {
-  test('1. Fixed 12-Exercise Library matches Section 4.B and Table 7.1 exactly', () => {
-    expect(FIXED_12_EXERCISES).toHaveLength(12);
+  test('1. Supported 8-Exercise Library matches the retained clinical exercises exactly', () => {
+    expect(FIXED_12_EXERCISES).toHaveLength(8);
     const expectedNames = [
       'Shoulder Abduction',
       'Shoulder External Rotation',
       'Shoulder Circumduction',
-      'Arm Raising',
       'Hip Flexion',
       'Leg Abduction',
       'Squat',
-      'Seated Knee Flexion/Extension',
       'Forward Lunge',
       'Lumbar Flexion',
-      'Trunk Lateral Bending',
-      'Trunk Rotation',
     ];
     expect(FIXED_12_EXERCISES.map(e => e.name)).toEqual(expectedNames);
   });
@@ -81,15 +77,16 @@ describe('RehabIQ Patient Mobile Application — Complete Implementation Audit S
     const resolved = resolveExercisesWithAssignments(assignments);
     const legAbduction = resolved.find(e => e.exercise_id === 6)!;
     const squat = resolved.find(e => e.exercise_id === 7)!;
-    const armRaising = resolved.find(e => e.exercise_id === 4)!;
+    const hipFlexion = resolved.find(e => e.exercise_id === 5)!;
 
     expect(legAbduction.isUnlocked).toBe(true);
     expect(squat.isUnlocked).toBe(false);
-    expect(armRaising.isUnlocked).toBe(false);
+    expect(hipFlexion.isUnlocked).toBe(false);
+    expect(resolved.find(e => e.exercise_id === 4)).toBeUndefined();
 
     expect(() => assertExerciseUnlockedForPatient(legAbduction)).not.toThrow();
     expect(() => assertExerciseUnlockedForPatient(squat)).toThrow(/locked/i);
-    expect(() => assertExerciseUnlockedForPatient(armRaising)).toThrow(/locked/i);
+    expect(() => assertExerciseUnlockedForPatient(hipFlexion)).toThrow(/locked/i);
   });
 
   test('3. MediaPipe (33 keypoints) and YOLO26n-Pose (17 keypoints) map to Common 17-Joint schema', () => {

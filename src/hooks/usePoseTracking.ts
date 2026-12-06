@@ -3,6 +3,7 @@ import {
   CaptureQualityStatus,
   DetectedPersonCandidate,
   ExerciseWithAssignment,
+  AnatomicalSide,
   LiveSessionState,
   NormalizedPoseFrame,
   PoseSourceType,
@@ -38,6 +39,12 @@ import {
   rehab246InferenceService,
   Rehab246InferenceService,
 } from '../services/ai/rehab246InferenceService';
+import {
+  applyRehab246EvaluationUpdate,
+  createInitialRehab246StabilitySnapshot,
+  REHAB246_DEFAULT_TRACKING_GRACE_FRAMES,
+  Rehab246StabilitySnapshot,
+} from '../services/ai/rehab246Evaluation';
 import { PoseSequenceBuffer } from '../services/ai/poseSequenceBuffer';
 import {
   rehabiqOnnxService,
@@ -66,6 +73,7 @@ import { evaluateCaptureQualityGate } from '../services/pose/qualityGate';
 import {
   createInitialRuleEngineState,
   processFrameWithRuleEngine,
+  resetPendingRepetitionCycle,
   RuleEngineState,
 } from '../services/pose/ruleEngine';
 import {
@@ -74,6 +82,22 @@ import {
   TrackedPerson,
 } from '../services/pose/personTracker';
 import { azureSpeechService } from '../services/speech/azureSpeechService';
+import { apiClient } from '../services/api/apiClient';
+import { CAPTURE_QUALITY_CONSTANTS } from '../constants/pose';
+import {
+  createWorkingSideLock,
+  getExerciseLateralityPolicy,
+  resolveAuthoritativeSessionLaterality,
+  WorkingSideLock,
+} from '../services/pose/laterality';
+import {
+  advanceBilateralTransition,
+  BilateralWorkflowState,
+  createInitialBilateralWorkflowState,
+  pauseBilateralWorkflow,
+  recordAcceptedBilateralRepetition,
+  resumeBilateralWorkflow,
+} from '../services/pose/bilateralWorkflow';
 
 export type LiveOnnxQualityStatus =
   | 'unsupported'
@@ -115,6 +139,25 @@ export interface LiveRehab246State {
   correctnessProbability: number | null;
   correctnessPercent: number | null;
   prediction: 'correct' | 'incorrect' | null;
+  /** Synchronized monotonic evaluation sequence ID (prevents stale overwrites). */
+  evaluationSeq: number;
+  /** Repetition attempt index whose evaluation is currently locked (null before first rep). */
+  evaluatedRepIndex: number | null;
+  /** True once a repetition has been evaluated and locked against retrospective changes. */
+  isRepResultLocked: boolean;
+  source: 'rep_locked' | 'live_preview' | null;
+  evaluatedFrameStartMs: number | null;
+  evaluatedFrameEndMs: number | null;
+  /** Smooth real-time biomechanical form score during active movement (null at REST). */
+  liveFormScore: number | null;
+  /** Immutable locked form score from the latest completed repetition. */
+  lockedFormScore: number | null;
+  /** Unified UI form score: live score during active movement, locked rep score at rest. */
+  displayedFormScore: number | null;
+  /** Whether the latest completed repetition passed >= 90% acceptance. */
+  lastAccepted: boolean | null;
+  /** Exact rejection reason from the latest rejected attempt (null when accepted). */
+  lastRejectionReason: string | null;
   lastLatencyMs: number | null;
   lastUpdatedAtMs: number | null;
   errorMessage: string | null;
@@ -171,6 +214,12 @@ export interface UsePoseTrackingOptions {
   protocolOverride?: ExerciseProtocol | null;
   /** Optional live coach speech adapter override. */
   coachAdapter?: LiveCoachGuidanceAdapter;
+  /** Optional grace frame tolerance for temporary tracking loss in REHAB24-6 exercises. */
+  rehab246GraceFrames?: number;
+  selectedWorkingSide?: AnatomicalSide | null;
+  /** Optional explicit 3-way user selection ('left' | 'right' | 'both') for sequential bilateral mode. */
+  selectedSideOption?: 'left' | 'right' | 'both' | null;
+  workingSideConfirmed?: boolean;
 }
 
 function createInitialRehab246State(appExerciseId: number): LiveRehab246State {
@@ -187,6 +236,17 @@ function createInitialRehab246State(appExerciseId: number): LiveRehab246State {
       correctnessProbability: null,
       correctnessPercent: null,
       prediction: null,
+      evaluationSeq: 0,
+      evaluatedRepIndex: null,
+      isRepResultLocked: false,
+      source: null,
+      evaluatedFrameStartMs: null,
+      evaluatedFrameEndMs: null,
+      liveFormScore: null,
+      lockedFormScore: null,
+      displayedFormScore: null,
+      lastAccepted: null,
+      lastRejectionReason: null,
       lastLatencyMs: null,
       lastUpdatedAtMs: null,
       errorMessage: null,
@@ -206,6 +266,17 @@ function createInitialRehab246State(appExerciseId: number): LiveRehab246State {
     correctnessProbability: null,
     correctnessPercent: null,
     prediction: null,
+    evaluationSeq: 0,
+    evaluatedRepIndex: null,
+    isRepResultLocked: false,
+    source: null,
+    evaluatedFrameStartMs: null,
+    evaluatedFrameEndMs: null,
+    liveFormScore: null,
+    lockedFormScore: null,
+    displayedFormScore: null,
+    lastAccepted: null,
+    lastRejectionReason: null,
     lastLatencyMs: null,
     lastUpdatedAtMs: null,
     errorMessage: null,
@@ -317,9 +388,138 @@ export function usePoseTracking({
   onnxInferenceIntervalMs = 2000,
   protocolOverride,
   coachAdapter = liveCoachAdapter,
+  rehab246GraceFrames,
+  selectedWorkingSide = null,
+  selectedSideOption = null,
+  workingSideConfirmed = false,
 }: UsePoseTrackingOptions) {
-  const targetRangeDeg =
+  const latestAssignedTargetRangeDeg =
     exercise.assignment?.target_range ?? exercise.default_target_range;
+  const [activeTargetRangeDeg, setActiveTargetRangeDeg] = useState<number>(
+    latestAssignedTargetRangeDeg,
+  );
+  const activeTargetRangeDegRef = useRef<number>(latestAssignedTargetRangeDeg);
+  const [pendingTargetRangeDeg, setPendingTargetRangeDeg] = useState<
+    number | null
+  >(null);
+  const targetRangeDeg = activeTargetRangeDeg;
+  const totalSetsPrescribed =
+    exercise.assignment?.prescribed_sets ?? exercise.default_sets ?? 3;
+  const targetRepsPerSide =
+    exercise.assignment?.prescribed_reps ?? exercise.default_reps ?? 12;
+  const lateralityPolicy = getExerciseLateralityPolicy(exercise.exercise_id);
+
+  // Freeze therapist-assigned laterality once a valid laterality is resolved so
+  // active sessions never mutate laterality mid-session; however, if the screen
+  // mounted before an in-flight assignment sync finished (!isValid), adopt the
+  // fresh valid therapist assignment immediately.
+  const lockedSessionLateralityRef = useRef(
+    resolveAuthoritativeSessionLaterality(
+      exercise.exercise_id,
+      exercise.assignment?.laterality,
+    ),
+  );
+  if (
+    !lockedSessionLateralityRef.current.isValid ||
+    lockedSessionLateralityRef.current.exerciseId !== exercise.exercise_id
+  ) {
+    const candidateLaterality = resolveAuthoritativeSessionLaterality(
+      exercise.exercise_id,
+      exercise.assignment?.laterality,
+    );
+    if (
+      candidateLaterality.isValid ||
+      lockedSessionLateralityRef.current.exerciseId !== exercise.exercise_id
+    ) {
+      lockedSessionLateralityRef.current = candidateLaterality;
+    }
+  }
+  const lockedSessionLaterality = lockedSessionLateralityRef.current;
+  const effectiveConfirmed =
+    lockedSessionLaterality.isValid || Boolean(workingSideConfirmed);
+  const authoritativePrescribedLaterality =
+    lockedSessionLaterality.normalizedLaterality ??
+    exercise.assignment?.laterality ??
+    null;
+  const authoritativeInitialOption: 'left' | 'right' | 'both' | 'bilateral' | null =
+    lockedSessionLaterality.isValid
+      ? lockedSessionLaterality.mode === 'SEQUENTIAL_BILATERAL'
+        ? 'both'
+        : lockedSessionLaterality.mode === 'LEFT_ONLY'
+          ? 'left'
+          : lockedSessionLaterality.mode === 'RIGHT_ONLY'
+            ? 'right'
+            : 'bilateral'
+      : (selectedSideOption ?? selectedWorkingSide);
+
+  const [bilateralWorkflow, setBilateralWorkflow] =
+    useState<BilateralWorkflowState>(() =>
+      createInitialBilateralWorkflowState({
+        exerciseId: exercise.exercise_id,
+        prescribedLaterality: authoritativePrescribedLaterality,
+        selectedOption: authoritativeInitialOption,
+        totalSets: totalSetsPrescribed,
+        targetRepsPerSide,
+      }),
+    );
+  const bilateralWorkflowRef = useRef<BilateralWorkflowState>(bilateralWorkflow);
+  const hasInitializedWorkflowForConfirmRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (effectiveConfirmed && !hasInitializedWorkflowForConfirmRef.current) {
+      hasInitializedWorkflowForConfirmRef.current = true;
+      const initialWf = createInitialBilateralWorkflowState({
+        exerciseId: exercise.exercise_id,
+        prescribedLaterality: authoritativePrescribedLaterality,
+        selectedOption: authoritativeInitialOption,
+        totalSets: totalSetsPrescribed,
+        targetRepsPerSide,
+      });
+      bilateralWorkflowRef.current = initialWf;
+      setBilateralWorkflow(initialWf);
+      if (initialWf.mode === 'SEQUENTIAL_BILATERAL' && initialWf.lastAnnouncement) {
+        void azureSpeechService.speakCue(
+          initialWf.lastAnnouncement.textEn,
+          initialWf.lastAnnouncement.textUr,
+          language,
+          Date.now(),
+          true,
+        );
+      }
+    }
+  }, [
+    effectiveConfirmed,
+    exercise.exercise_id,
+    authoritativePrescribedLaterality,
+    authoritativeInitialOption,
+    totalSetsPrescribed,
+    targetRepsPerSide,
+    language,
+  ]);
+
+  const workingSideLockRef = useRef<WorkingSideLock | null>(null);
+  const effectiveSelectedSideForLock: AnatomicalSide | null =
+    bilateralWorkflowRef.current.mode === 'SEQUENTIAL_BILATERAL'
+      ? (bilateralWorkflowRef.current.activeSide === 'right' ? 'right' : 'left')
+      : (lockedSessionLaterality.initialWorkingSide ?? selectedWorkingSide);
+  if (effectiveConfirmed) {
+    const desiredSide =
+      bilateralWorkflowRef.current.mode === 'SEQUENTIAL_BILATERAL'
+        ? bilateralWorkflowRef.current.activeSide
+        : effectiveSelectedSideForLock;
+    if (
+      !workingSideLockRef.current ||
+      (bilateralWorkflowRef.current.mode === 'SEQUENTIAL_BILATERAL' &&
+        workingSideLockRef.current.lockedWorkingSide !== desiredSide)
+    ) {
+      workingSideLockRef.current = createWorkingSideLock({
+        exerciseId: exercise.exercise_id,
+        prescribedLaterality: authoritativePrescribedLaterality,
+        selectedWorkingSide: desiredSide,
+      });
+    }
+  }
+  const lockedWorkingSide = workingSideLockRef.current?.lockedWorkingSide ?? null;
 
   const [currentFrame, setCurrentFrame] = useState<NormalizedPoseFrame | null>(
     null,
@@ -335,11 +535,16 @@ export function usePoseTracking({
     }),
   );
   const [ruleState, setRuleState] = useState<RuleEngineState>(() =>
-    createInitialRuleEngineState(1),
+    createInitialRuleEngineState(1, exercise.exercise_id),
   );
   const [repetitionMetrics, setRepetitionMetrics] = useState<
     RepetitionMetric[]
   >([]);
+  const repetitionMetricsRef = useRef<RepetitionMetric[]>([]);
+  const appendRepetitionMetric = useCallback((metric: RepetitionMetric) => {
+    repetitionMetricsRef.current = [...repetitionMetricsRef.current, metric];
+    setRepetitionMetrics(repetitionMetricsRef.current);
+  }, []);
   const [lastTemporalResult, setLastTemporalResult] =
     useState<TemporalInferenceResult | null>(null);
   const [lockedPersonId, setLockedPersonId] = useState<string | null>(
@@ -388,6 +593,8 @@ export function usePoseTracking({
   );
   const mobiphysioV2BufferRef = useRef<NormalizedPoseFrame[]>([]);
   const lastMobiphysioV2InferenceMsRef = useRef<number>(0);
+  const lastMobiphysioV2FrameTsRef = useRef<number>(0);
+  const mobiphysioV2EvalSeqRef = useRef<number>(0);
   const mobiphysioV2PredictionsHistoryRef = useRef<
     Array<{
       probability: number;
@@ -402,6 +609,15 @@ export function usePoseTracking({
     }>
   >([]);
   const rehab246BufferRef = useRef<NormalizedPoseFrame[]>([]);
+  const rehab246BaselineFramesRef = useRef<NormalizedPoseFrame[]>([]);
+  const rehab246RepFramesRef = useRef<NormalizedPoseFrame[]>([]);
+  const rehab246GenerationRef = useRef<number>(0);
+  const rehab246EvalSeqRef = useRef<number>(0);
+  const rehab246AttemptSeqRef = useRef<number>(0);
+  const recordedAttemptIdsRef = useRef<Set<number>>(new Set());
+  const rehab246StabilityRef = useRef<Rehab246StabilitySnapshot>(
+    createInitialRehab246StabilitySnapshot(0),
+  );
   const lastRehab246InferenceMsRef = useRef<number>(0);
   const rehab246PredictionsHistoryRef = useRef<
     Array<{
@@ -437,7 +653,10 @@ export function usePoseTracking({
   const lastReportedBufferCountRef = useRef<number>(0);
   const consecutiveMissingRef = useRef<number>(0);
   const frameCounterRef = useRef<number>(0);
-  const ruleStateRef = useRef<RuleEngineState>(createInitialRuleEngineState(1));
+  const lastTelemetryPostMsRef = useRef<number>(0);
+  const ruleStateRef = useRef<RuleEngineState>(
+    createInitialRuleEngineState(1, exercise.exercise_id),
+  );
 
   const setIsPausedByUser = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
@@ -447,7 +666,16 @@ export function usePoseTracking({
           pauseCountRef.current += 1;
           setSessionState('paused');
           coachAdapter.stop();
+          const pausedWf = pauseBilateralWorkflow(
+            bilateralWorkflowRef.current,
+            'USER_PAUSE',
+          );
+          bilateralWorkflowRef.current = pausedWf;
+          setBilateralWorkflow(pausedWf);
         } else if (!resolved && prev) {
+          const resumedWf = resumeBilateralWorkflow(bilateralWorkflowRef.current);
+          bilateralWorkflowRef.current = resumedWf;
+          setBilateralWorkflow(resumedWf);
           setDiscomfortBanner(null);
           setSessionState('tracking');
         }
@@ -472,6 +700,72 @@ export function usePoseTracking({
     },
     [coachAdapter, language, setIsPausedByUser],
   );
+
+  const continueBilateralTransition = useCallback((nowMs: number = Date.now()) => {
+    const current = bilateralWorkflowRef.current;
+    if (
+      current.phase !== 'TRANSITION_TO_RIGHT' &&
+      current.phase !== 'SET_COMPLETE_TRANSITION'
+    ) {
+      return;
+    }
+    const advanced = advanceBilateralTransition(current, nowMs);
+    bilateralWorkflowRef.current = advanced;
+    setBilateralWorkflow(advanced);
+
+    // Full clean reset of rule engine, per-rep buffers, attempt dedup set, and
+    // per-side REHAB24-6 / MobiPhysio evaluation state so the new anatomical side
+    // never inherits stale left-side landmarks, phase, peak angle, cooldown, or
+    // attempt IDs (while preserving all completed repetitionMetrics & side scores).
+    const freshRule = createInitialRuleEngineState(
+      advanced.currentSet,
+      exercise.exercise_id,
+    );
+    ruleStateRef.current = freshRule;
+    setRuleState(freshRule);
+    sequenceBufferRef.current = [];
+    onnxSequenceBufferRef.current.reset();
+    activeRepFramesRef.current = [];
+    rehab246RepFramesRef.current = [];
+    rehab246BaselineFramesRef.current = [];
+    mobiphysioV2BufferRef.current = [];
+    lastMobiphysioV2InferenceMsRef.current = 0;
+    previousAnalysisRef.current = null;
+    recordedAttemptIdsRef.current.clear();
+    rehab246AttemptSeqRef.current = 0;
+    rehab246GenerationRef.current += 1;
+    rehab246StabilityRef.current = createInitialRehab246StabilitySnapshot();
+    setRehab246State(prev =>
+      prev.isSupportedExercise
+        ? {
+            ...prev,
+            bufferedFrames: 0,
+            isRepResultLocked: false,
+            liveFormScore: null,
+            lockedFormScore: null,
+            displayedFormScore: null,
+            lastAccepted: null,
+            lastRejectionReason: null,
+            evaluatedRepIndex: null,
+          }
+        : prev,
+    );
+    workingSideLockRef.current = createWorkingSideLock({
+      exerciseId: exercise.exercise_id,
+      prescribedLaterality: exercise.assignment?.laterality,
+      selectedWorkingSide: advanced.activeSide,
+    });
+  }, [exercise.exercise_id, exercise.assignment?.laterality]);
+
+  const getLatestSessionSnapshot = useCallback(() => ({
+    repetitionMetrics: [...repetitionMetricsRef.current],
+    bilateralWorkflow: bilateralWorkflowRef.current,
+    allViolations: [...ruleStateRef.current.allViolations],
+    lockedWorkingSide:
+      bilateralWorkflowRef.current.mode === 'SEQUENTIAL_BILATERAL'
+        ? ('bilateral' as const)
+        : (workingSideLockRef.current?.lockedWorkingSide ?? lockedWorkingSide),
+  }), [lockedWorkingSide]);
 
   const markSessionCompleted = useCallback(() => {
     coachAdapter.stop();
@@ -674,8 +968,23 @@ export function usePoseTracking({
     lastMobiphysioV2InferenceMsRef.current = 0;
     mobiphysioV2PredictionsHistoryRef.current = [];
     rehab246BufferRef.current = [];
+    rehab246BaselineFramesRef.current = [];
+    rehab246RepFramesRef.current = [];
+    rehab246GenerationRef.current += 1;
+    rehab246EvalSeqRef.current = 0;
+    rehab246AttemptSeqRef.current = 0;
+    recordedAttemptIdsRef.current.clear();
+    rehab246StabilityRef.current = createInitialRehab246StabilitySnapshot(
+      rehab246GenerationRef.current,
+    );
     lastRehab246InferenceMsRef.current = 0;
     rehab246PredictionsHistoryRef.current = [];
+    sequenceBufferRef.current = [];
+    activeRepFramesRef.current = [];
+    const freshRuleState = createInitialRuleEngineState(1, exercise.exercise_id);
+    ruleStateRef.current = freshRuleState;
+    setRuleState(freshRuleState);
+    setRepetitionMetrics([]);
     guidanceEngineRef.current.reset();
     previousAnalysisRef.current = null;
     onnxPredictionsHistoryRef.current = [];
@@ -852,7 +1161,36 @@ export function usePoseTracking({
         consecutiveMissingRef.current += 1;
         setCurrentFrame(null);
         sequenceBufferRef.current = []; // Clear sequence buffer: no stale frames interpolated across absences
-        activeRepFramesRef.current = []; // Clear rep buffer: no repetitions generated from disconnected frames
+        const isR246Ex = Boolean(getRehab246ExerciseByAppId(exercise.exercise_id));
+        const maxAllowedMissingFrames = isR246Ex
+          ? (rehab246GraceFrames ?? REHAB246_DEFAULT_TRACKING_GRACE_FRAMES)
+          : CAPTURE_QUALITY_CONSTANTS.MAX_SHORT_GAP_FRAMES;
+        const shouldResetCycle =
+          trackerResult.focusStatus === 'lost' ||
+          consecutiveMissingRef.current > maxAllowedMissingFrames;
+
+        if (!isR246Ex || shouldResetCycle) {
+          activeRepFramesRef.current = []; // Clear rep buffer on genuine loss
+          if (
+            rehab246BufferRef.current.length > 0 ||
+            rehab246RepFramesRef.current.length > 0 ||
+            rehab246BaselineFramesRef.current.length > 0
+          ) {
+            rehab246BufferRef.current = [];
+            rehab246RepFramesRef.current = [];
+            rehab246BaselineFramesRef.current = [];
+            setRehab246State(prev =>
+              prev.isSupportedExercise
+                ? {
+                    ...prev,
+                    bufferedFrames: 0,
+                    liveFormScore: null,
+                    displayedFormScore: prev.lockedFormScore,
+                  }
+                : prev,
+            );
+          }
+        }
         if (onnxSequenceBufferRef.current.length > 0) {
           onnxSequenceBufferRef.current.markTrackingLost(); // Prevent stale landmarks across frame exits
           lastReportedBufferCountRef.current = 0;
@@ -862,12 +1200,7 @@ export function usePoseTracking({
               : prev,
           );
         }
-        if (rehab246BufferRef.current.length > 0) {
-          rehab246BufferRef.current = [];
-          setRehab246State(prev =>
-            prev.isSupportedExercise ? { ...prev, bufferedFrames: 0 } : prev,
-          );
-        }
+        // REHAB24-6 buffers are handled above with the occlusion grace period (local fix).
         if (mobiphysioV2BufferRef.current.length > 0) {
           mobiphysioV2BufferRef.current = [];
           setMobiphysioV2State(prev =>
@@ -888,10 +1221,14 @@ export function usePoseTracking({
           consecutiveMissingRequiredFrames: consecutiveMissingRef.current,
         });
         setQualityStatus(gate);
-        if (ruleStateRef.current.activeViolations && ruleStateRef.current.activeViolations.length > 0) {
-          const clearedState = { ...ruleStateRef.current, activeViolations: [] };
-          ruleStateRef.current = clearedState;
-          setRuleState(clearedState);
+        if (shouldResetCycle) {
+          const resetState = resetPendingRepetitionCycle(ruleStateRef.current, {
+            isPausedByQualityGate: true,
+            activeCueEn: gate.guidanceMessageEn,
+            activeCueUr: gate.guidanceMessageUr,
+          });
+          ruleStateRef.current = resetState;
+          setRuleState(resetState);
         }
         return;
       }
@@ -937,6 +1274,16 @@ export function usePoseTracking({
         consecutiveMissingRequiredFrames: consecutiveMissingRef.current,
       });
       setQualityStatus(gate);
+
+      // Do not begin calibration-driven exercise evaluation or model inference until
+      // a unilateral prescription has a valid authoritative anatomical working side.
+      if (!effectiveConfirmed && lateralityPolicy.mode === 'single-limb') {
+        activeRepFramesRef.current = [];
+        setLatestAnalysis(null);
+        setLatestGuidance(null);
+        setSessionState('ready');
+        return;
+      }
 
       const validCount = Object.values(latestFrame.joints).filter(j => !j.isMissing).length;
       if (frameIdx % 30 === 0) {
@@ -1073,13 +1420,18 @@ export function usePoseTracking({
       // Accumulate validated frames for MobiPhysio v2 Correct/Incorrect + EAAQ biomechanical model (E01, E03, E05, E07, E08)
       const mobiV2Mapping = getMobiPhysioV2ExerciseByAppId(exercise.exercise_id);
       if (mobiV2Mapping) {
-        const torsoReady =
+        // Side-profile exercises (Hip Flexion E07, Lumbar Flexion E08) may occlude the far-side
+        // shoulder/hip; accept either complete side so temporal buffering stays responsive.
+        const leftTorsoReady =
           !latestFrame.joints.left_shoulder?.isMissing &&
+          !latestFrame.joints.left_hip?.isMissing;
+        const rightTorsoReady =
           !latestFrame.joints.right_shoulder?.isMissing &&
-          !latestFrame.joints.left_hip?.isMissing &&
           !latestFrame.joints.right_hip?.isMissing;
+        const torsoReady = leftTorsoReady || rightTorsoReady;
 
-        if (torsoReady) {
+        if (torsoReady && latestFrame.timestampMs > lastMobiphysioV2FrameTsRef.current) {
+          lastMobiphysioV2FrameTsRef.current = latestFrame.timestampMs;
           if (
             mobiphysioV2BufferRef.current.length >=
             MOBIPHYSIO_V2_MODEL_CONFIG.SEQUENCE_LENGTH
@@ -1090,61 +1442,76 @@ export function usePoseTracking({
           const bufLen = mobiphysioV2BufferRef.current.length;
           const minNeeded =
             MOBIPHYSIO_V2_MODEL_CONFIG.MIN_VALID_FRAMES_FOR_INFERENCE;
+          const effectiveIntervalMs = Math.min(onnxInferenceIntervalMs, 600);
           const cadenceElapsed =
             lastMobiphysioV2InferenceMsRef.current === 0 ||
             timestampMs - lastMobiphysioV2InferenceMsRef.current >=
-              onnxInferenceIntervalMs;
+              effectiveIntervalMs;
 
           if (bufLen >= minNeeded && cadenceElapsed) {
             lastMobiphysioV2InferenceMsRef.current = timestampMs;
-            const pred = mobiphysioV2Service.predictForAppExerciseFrames({
-              appExerciseId: exercise.exercise_id,
-              frames: mobiphysioV2BufferRef.current,
-              minValidFrames: minNeeded,
-            });
-            if (
-              pred.success &&
-              pred.prediction !== null &&
-              pred.correctnessProbability !== null &&
-              pred.predictedEaaqScore !== null
-            ) {
-              mobiphysioV2PredictionsHistoryRef.current.push({
-                probability: pred.correctnessProbability,
-                prediction: pred.prediction,
-                eaaq_score: pred.predictedEaaqScore,
-                primary_factors_avg_pct: pred.primaryFactorsAvgPct,
-                control_factors_avg_pct: pred.controlFactorsAvgPct,
-                eaaq_subscores: pred.eaaqSubscores,
-                valid_frames: pred.validFrameCount,
-                latency_ms: pred.latencyMs,
-                timestamp_ms: Date.now(),
+            const framesSnapshot = [...mobiphysioV2BufferRef.current];
+            const evalSeq = ++mobiphysioV2EvalSeqRef.current;
+            const targetExId = exercise.exercise_id;
+
+            // Run MobiPhysio v2 asynchronously so repetition-state updates & camera rendering
+            // are never blocked, and drop stale out-of-order results via monotonic evalSeq.
+            void Promise.resolve().then(() => {
+              if (mobiphysioV2EvalSeqRef.current !== evalSeq) {
+                return;
+              }
+              const pred = mobiphysioV2Service.predictForAppExerciseFrames({
+                appExerciseId: targetExId,
+                frames: framesSnapshot,
+                minValidFrames: minNeeded,
               });
-              setMobiphysioV2State(prev => ({
-                ...prev,
-                status: 'ready',
-                bufferedFrames: bufLen,
-                prediction: pred.prediction,
-                correctnessProbability: pred.correctnessProbability,
-                correctnessPercent: pred.correctnessPercent,
-                classificationCutoffEaaq: pred.classificationCutoffEaaq,
-                predictedEaaqScore: pred.predictedEaaqScore,
-                eaaqSubscores: pred.eaaqSubscores,
-                primaryFactorsAvgPct: pred.primaryFactorsAvgPct,
-                controlFactorsAvgPct: pred.controlFactorsAvgPct,
-                lastLatencyMs: pred.latencyMs,
-                lastUpdatedAtMs: Date.now(),
-                errorMessage: null,
-              }));
-            } else {
-              setMobiphysioV2State(prev => ({
-                ...prev,
-                status: 'error',
-                bufferedFrames: bufLen,
-                errorMessage:
-                  pred.errorMessage ??
-                  'MobiPhysio v2 biomechanical inference failed.',
-              }));
-            }
+              if (mobiphysioV2EvalSeqRef.current !== evalSeq) {
+                return;
+              }
+              if (
+                pred.success &&
+                pred.prediction !== null &&
+                pred.correctnessProbability !== null &&
+                pred.predictedEaaqScore !== null
+              ) {
+                mobiphysioV2PredictionsHistoryRef.current.push({
+                  probability: pred.correctnessProbability,
+                  prediction: pred.prediction,
+                  eaaq_score: pred.predictedEaaqScore,
+                  primary_factors_avg_pct: pred.primaryFactorsAvgPct,
+                  control_factors_avg_pct: pred.controlFactorsAvgPct,
+                  eaaq_subscores: pred.eaaqSubscores,
+                  valid_frames: pred.validFrameCount,
+                  latency_ms: pred.latencyMs,
+                  timestamp_ms: Date.now(),
+                });
+                setMobiphysioV2State(prev => ({
+                  ...prev,
+                  status: 'ready',
+                  bufferedFrames: bufLen,
+                  prediction: pred.prediction,
+                  correctnessProbability: pred.correctnessProbability,
+                  correctnessPercent: pred.correctnessPercent,
+                  classificationCutoffEaaq: pred.classificationCutoffEaaq,
+                  predictedEaaqScore: pred.predictedEaaqScore,
+                  eaaqSubscores: pred.eaaqSubscores,
+                  primaryFactorsAvgPct: pred.primaryFactorsAvgPct,
+                  controlFactorsAvgPct: pred.controlFactorsAvgPct,
+                  lastLatencyMs: pred.latencyMs,
+                  lastUpdatedAtMs: Date.now(),
+                  errorMessage: null,
+                }));
+              } else {
+                setMobiphysioV2State(prev => ({
+                  ...prev,
+                  status: 'error',
+                  bufferedFrames: bufLen,
+                  errorMessage:
+                    pred.errorMessage ??
+                    'MobiPhysio v2 biomechanical inference failed.',
+                }));
+              }
+            });
           } else if (bufLen === 1 || bufLen % 3 === 0 || bufLen === minNeeded) {
             setMobiphysioV2State(prev => ({
               ...prev,
@@ -1154,75 +1521,20 @@ export function usePoseTracking({
         }
       }
 
-      // Accumulate validated frames for REHAB24-6 biomechanical correctness model (Ex4 #6, Ex6 #7, Ex5 #9)
+      // Track lower-body frame readiness for REHAB24-6 (Ex4 #6, Ex6 #7, Ex5 #9).
+      // CRITICAL STABILITY INVARIANT: Never run rolling-window inference over idle/partial
+      // frames to overwrite locked repetition results. REHAB24-6 inference runs strictly
+      // on each cleanly segmented repetition at cycle completion (below).
       const rehab246Mapping = getRehab246ExerciseByAppId(exercise.exercise_id);
-      if (rehab246Mapping) {
-        const lowerBodyReady =
+      const rehab246LowerBodyReady = Boolean(
+        rehab246Mapping &&
           !latestFrame.joints.left_hip?.isMissing &&
           !latestFrame.joints.right_hip?.isMissing &&
           !latestFrame.joints.left_knee?.isMissing &&
           !latestFrame.joints.right_knee?.isMissing &&
           !latestFrame.joints.left_ankle?.isMissing &&
-          !latestFrame.joints.right_ankle?.isMissing;
-
-        if (lowerBodyReady) {
-          if (rehab246BufferRef.current.length >= REHAB246_MODEL_CONFIG.SEQUENCE_LENGTH) {
-            rehab246BufferRef.current.shift();
-          }
-          rehab246BufferRef.current.push(latestFrame);
-          const bufLen = rehab246BufferRef.current.length;
-          const minNeeded = REHAB246_MODEL_CONFIG.MIN_VALID_FRAMES_FOR_INFERENCE;
-          const cadenceElapsed =
-            lastRehab246InferenceMsRef.current === 0 ||
-            timestampMs - lastRehab246InferenceMsRef.current >= onnxInferenceIntervalMs;
-
-          if (bufLen >= minNeeded && cadenceElapsed) {
-            lastRehab246InferenceMsRef.current = timestampMs;
-            const pred = rehab246Service.predictForAppExerciseFrames({
-              appExerciseId: exercise.exercise_id,
-              frames: rehab246BufferRef.current,
-              minValidFrames: minNeeded,
-            });
-            if (
-              pred.success &&
-              pred.correctnessProbability !== null &&
-              pred.prediction !== null
-            ) {
-              rehab246PredictionsHistoryRef.current.push({
-                probability: pred.correctnessProbability,
-                prediction: pred.prediction,
-                valid_frames: pred.validFrameCount,
-                latency_ms: pred.latencyMs,
-                timestamp_ms: Date.now(),
-              });
-              setRehab246State(prev => ({
-                ...prev,
-                status: 'ready',
-                bufferedFrames: bufLen,
-                correctnessProbability: pred.correctnessProbability,
-                correctnessPercent: pred.correctnessPercent,
-                prediction: pred.prediction,
-                lastLatencyMs: pred.latencyMs,
-                lastUpdatedAtMs: Date.now(),
-                errorMessage: null,
-              }));
-            } else {
-              setRehab246State(prev => ({
-                ...prev,
-                status: 'error',
-                bufferedFrames: bufLen,
-                errorMessage:
-                  pred.errorMessage ?? 'REHAB24-6 biomechanical inference failed.',
-              }));
-            }
-          } else if (bufLen === 1 || bufLen % 3 === 0 || bufLen === minNeeded) {
-            setRehab246State(prev => ({
-              ...prev,
-              bufferedFrames: bufLen,
-            }));
-          }
-        }
-      }
+          !latestFrame.joints.right_ankle?.isMissing,
+      );
 
       // Run exercise-specific movement analyzer & therapist-approved guidance engine (5 MobiPhysio + 3 REHAB24-6)
       trackingStatsRef.current.totalFrames += 1;
@@ -1234,6 +1546,11 @@ export function usePoseTracking({
           : 0;
       trackingStatsRef.current.confidenceSum += frameAvgConf;
 
+      const activeFrameWorkingSide =
+        bilateralWorkflowRef.current.mode === 'SEQUENTIAL_BILATERAL'
+          ? bilateralWorkflowRef.current.activeSide
+          : lockedWorkingSide;
+
       let approvedGuidanceEmitted = false;
       if (activeProtocol) {
         const analysis = analyzeSupportedExerciseFrame({
@@ -1242,6 +1559,8 @@ export function usePoseTracking({
           protocolOverride: activeProtocol,
           recentFrames: sequenceBufferRef.current,
           previousResult: previousAnalysisRef.current,
+          workingSide: activeFrameWorkingSide ?? undefined,
+          targetAngleDeg: activeTargetRangeDegRef.current,
         });
 
         if (analysis) {
@@ -1299,19 +1618,138 @@ export function usePoseTracking({
         }
       }
 
+      // Auto-advance bilateral side/set transition once cooldown elapses; block rep counting during transition
+      const wfBeforeFrame = bilateralWorkflowRef.current;
+      if (!effectiveConfirmed) {
+        return;
+      }
+      if (
+        wfBeforeFrame.mode === 'SEQUENTIAL_BILATERAL' &&
+        (wfBeforeFrame.phase === 'TRANSITION_TO_RIGHT' ||
+          wfBeforeFrame.phase === 'SET_COMPLETE_TRANSITION')
+      ) {
+        if (timestampMs >= wfBeforeFrame.transitionCooldownUntilMs) {
+          continueBilateralTransition(timestampMs);
+        } else {
+          return;
+        }
+      }
+      if (
+        wfBeforeFrame.mode === 'SEQUENTIAL_BILATERAL' &&
+        wfBeforeFrame.phase === 'SESSION_COMPLETE'
+      ) {
+        return;
+      }
+
       // Run separate joint-angle / state-based rule engine (FR-03)
+      const prevRulePhase = ruleStateRef.current.phase;
       const targetReps =
         exercise.assignment?.prescribed_reps ?? exercise.default_reps ?? 12;
       const stepOut = processFrameWithRuleEngine(
         ruleStateRef.current,
         latestFrame,
         exercise,
-        targetRangeDeg,
+        activeTargetRangeDegRef.current,
         gate,
         targetReps,
+        rehab246GraceFrames !== undefined
+          ? { rehab246GraceFrames, workingSide: activeFrameWorkingSide }
+          : { workingSide: activeFrameWorkingSide },
       );
       ruleStateRef.current = stepOut.state;
       setRuleState(stepOut.state);
+
+      // Synchronized REHAB24-6 per-repetition frame segmentation & live form score update
+      // (Ex4 #6, Ex6 #7, Ex5 #9 only; keeps locked rep evaluations completely immutable)
+      if (rehab246Mapping) {
+        if (stepOut.state.isPausedByQualityGate) {
+          if (stepOut.state.phase === 'REST') {
+            rehab246RepFramesRef.current = [];
+          }
+        } else if (rehab246LowerBodyReady) {
+          if (prevRulePhase === 'REST' && stepOut.state.phase !== 'REST') {
+            // Seed exact repetition window with up to 3 clean REST baseline frames + first active frame
+            rehab246RepFramesRef.current = [
+              ...rehab246BaselineFramesRef.current.slice(-3),
+              latestFrame,
+            ];
+          } else if (stepOut.state.phase !== 'REST') {
+            if (rehab246RepFramesRef.current.length < REHAB246_MODEL_CONFIG.SEQUENCE_LENGTH * 2) {
+              rehab246RepFramesRef.current.push(latestFrame);
+            }
+          } else if (stepOut.completedRepetition) {
+            // Include the final return-to-rest frame in the segmented repetition window
+            if (rehab246RepFramesRef.current.length < REHAB246_MODEL_CONFIG.SEQUENCE_LENGTH * 2) {
+              rehab246RepFramesRef.current.push(latestFrame);
+            }
+          } else {
+            // Standing/resting cleanly between repetitions: maintain 3-frame baseline pre-roll only
+            rehab246RepFramesRef.current = [];
+            rehab246BaselineFramesRef.current = [
+              ...rehab246BaselineFramesRef.current.slice(-2),
+              latestFrame,
+            ];
+          }
+        }
+
+        if (!stepOut.completedRepetition) {
+          const liveScore = stepOut.state.rehab246LiveFormScore ?? null;
+          const activeBufCount =
+            stepOut.state.phase !== 'REST'
+              ? rehab246RepFramesRef.current.length
+              : rehab246BaselineFramesRef.current.length;
+          setRehab246State(prev => {
+            const nextDisplayed =
+              liveScore !== null ? liveScore : prev.lockedFormScore;
+            if (
+              prev.liveFormScore === liveScore &&
+              prev.displayedFormScore === nextDisplayed &&
+              prev.bufferedFrames === activeBufCount
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              bufferedFrames: activeBufCount,
+              liveFormScore: liveScore,
+              displayedFormScore: nextDisplayed,
+            };
+          });
+        }
+      }
+
+      // Temporary throttled live dev telemetry (max ~1.3 Hz, non-blocking, skipped in unit tests)
+      if (
+        typeof __DEV__ !== 'undefined' &&
+        __DEV__ &&
+        typeof process?.env?.JEST_WORKER_ID === 'undefined' &&
+        stepOut.state.debugTelemetry &&
+        (stepOut.completedRepetition !== null ||
+          timestampMs - lastTelemetryPostMsRef.current >= 750)
+      ) {
+        lastTelemetryPostMsRef.current = timestampMs;
+        const t = stepOut.state.debugTelemetry;
+        void fetch(`${apiClient.getBaseUrl()}/debug/rep-telemetry`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...t,
+            uiRepCount: stepOut.state.repCount,
+            rehab246LiveFormScore: stepOut.state.rehab246LiveFormScore ?? null,
+            rehab246LockedScore: rehab246StabilityRef.current.lockedFormScore,
+            rehab246LockedEvalSeq: rehab246StabilityRef.current.evaluationSeq,
+            rehab246LockedPrediction: rehab246StabilityRef.current.prediction,
+            completedEvent: stepOut.completedRepetition
+              ? {
+                  accepted: stepOut.completedRepetition.isAccepted,
+                  repNo: stepOut.completedRepetition.repNo,
+                  formScore: stepOut.completedRepetition.ruleFormScore,
+                  reason: stepOut.completedRepetition.rejectionReasonEn ?? 'OK',
+                }
+              : null,
+          }),
+        }).catch(() => {});
+      }
 
       // Trigger continuous bilingual voice guidance when quality gate passes and no higher-priority approved correction just fired
       if (gate.isReady && !approvedGuidanceEmitted) {
@@ -1332,41 +1770,151 @@ export function usePoseTracking({
         const mobiV2RepMapping = getMobiPhysioV2ExerciseByAppId(
           exercise.exercise_id,
         );
-        if (r246Mapping && repFramesSnapshot.length >= 3) {
+        if (r246Mapping) {
+          // Use the cleanly segmented single-repetition window (3 baseline + active cycle frames)
+          // to avoid idle-standing contamination. Fall back to repFramesSnapshot if shorter than 3.
+          const segmentedRepFrames =
+            rehab246RepFramesRef.current.length >= 3
+              ? [...rehab246RepFramesRef.current]
+              : repFramesSnapshot;
+          rehab246RepFramesRef.current = [];
+          rehab246BaselineFramesRef.current = [latestFrame];
+
+          // Use authoritative attemptId from ruleEngine and enforce strict single-terminalization
+          const attemptSeq =
+            typeof repData.attemptId === 'number'
+              ? repData.attemptId
+              : ++rehab246AttemptSeqRef.current;
+          rehab246AttemptSeqRef.current = Math.max(
+            rehab246AttemptSeqRef.current,
+            attemptSeq,
+          );
+          if (recordedAttemptIdsRef.current.has(attemptSeq)) {
+            return;
+          }
+          recordedAttemptIdsRef.current.add(attemptSeq);
+
+          rehab246EvalSeqRef.current += 1;
+          const evalSeq = rehab246EvalSeqRef.current;
+          const evalGen = rehab246GenerationRef.current;
+          const frameStartMs =
+            segmentedRepFrames.length > 0
+              ? segmentedRepFrames[0].timestampMs
+              : timestampMs;
+          const frameEndMs =
+            segmentedRepFrames.length > 0
+              ? segmentedRepFrames[segmentedRepFrames.length - 1].timestampMs
+              : timestampMs;
+
           // Run segmented repetition-level REHAB24-6 biomechanical correctness classification
-          // strictly separate from deterministic ruleFormScore
-          const repPred = rehab246Service.predictForAppExerciseFrames({
-            appExerciseId: exercise.exercise_id,
-            frames: repFramesSnapshot,
-            minValidFrames: 3,
-          });
+          // synchronously & atomically upon completion so it can never arrive late or flip later.
+          const repPred =
+            segmentedRepFrames.length >= 3
+              ? rehab246Service.predictForAppExerciseFrames({
+                  appExerciseId: exercise.exercise_id,
+                  frames: segmentedRepFrames,
+                  minValidFrames: 3,
+                })
+              : null;
+
           if (
+            repPred &&
             repPred.success &&
             repPred.correctnessProbability !== null &&
+            repPred.correctnessPercent !== null &&
             repPred.prediction !== null
           ) {
-            rehab246PredictionsHistoryRef.current.push({
-              probability: repPred.correctnessProbability,
-              prediction: repPred.prediction,
-              valid_frames: repPred.validFrameCount,
-              latency_ms: repPred.latencyMs,
-              timestamp_ms: Date.now(),
-            });
+            const stabilityTransition = applyRehab246EvaluationUpdate(
+              rehab246StabilityRef.current,
+              {
+                generation: evalGen,
+                expectedGeneration: rehab246GenerationRef.current,
+                evaluationSeq: evalSeq,
+                evaluatedRepIndex: attemptSeq,
+                source: 'rep_locked',
+                evaluatedTimestampMs: timestampMs,
+                evaluatedFrameStartMs: frameStartMs,
+                evaluatedFrameEndMs: frameEndMs,
+                correctnessProbability: repPred.correctnessProbability,
+                correctnessPercent: repPred.correctnessPercent,
+                prediction: repPred.prediction,
+                lockedFormScore: repData.ruleFormScore,
+                lastAccepted: repData.isAccepted,
+                lastLatencyMs: repPred.latencyMs,
+              },
+            );
+
+            if (stabilityTransition.applied) {
+              rehab246StabilityRef.current = stabilityTransition.next;
+              lastRehab246InferenceMsRef.current = timestampMs;
+              rehab246PredictionsHistoryRef.current.push({
+                probability: repPred.correctnessProbability,
+                prediction: repPred.prediction,
+                valid_frames: repPred.validFrameCount,
+                latency_ms: repPred.latencyMs,
+                timestamp_ms: timestampMs,
+              });
+              setRehab246State(prev => ({
+                ...prev,
+                status: 'ready',
+                bufferedFrames: segmentedRepFrames.length,
+                correctnessProbability: stabilityTransition.next.correctnessProbability,
+                correctnessPercent: stabilityTransition.next.correctnessPercent,
+                prediction: stabilityTransition.next.prediction,
+                evaluationSeq: stabilityTransition.next.evaluationSeq,
+                evaluatedRepIndex: stabilityTransition.next.evaluatedRepIndex,
+                isRepResultLocked: true,
+                source: 'rep_locked',
+                evaluatedFrameStartMs: frameStartMs,
+                evaluatedFrameEndMs: frameEndMs,
+                liveFormScore: null,
+                lockedFormScore: repData.ruleFormScore,
+                displayedFormScore: repData.ruleFormScore,
+                lastAccepted: repData.isAccepted,
+                lastRejectionReason: repData.isAccepted
+                  ? null
+                  : (repData.rejectionReasonEn ?? 'Form check failed'),
+                lastLatencyMs: repPred.latencyMs,
+                lastUpdatedAtMs: timestampMs,
+                errorMessage: null,
+              }));
+            }
+          } else {
+            // Model inference unavailable (e.g. <3 valid frames): still lock deterministic form score
+            rehab246StabilityRef.current = {
+              ...rehab246StabilityRef.current,
+              evaluationSeq: evalSeq,
+              evaluatedRepIndex: attemptSeq,
+              isRepResultLocked: true,
+              source: 'rep_locked',
+              evaluatedTimestampMs: timestampMs,
+              evaluatedFrameStartMs: frameStartMs,
+              evaluatedFrameEndMs: frameEndMs,
+              lockedFormScore: repData.ruleFormScore,
+              lastAccepted: repData.isAccepted,
+            };
             setRehab246State(prev => ({
               ...prev,
-              status: 'ready',
-              bufferedFrames: repFramesSnapshot.length,
-              correctnessProbability: repPred.correctnessProbability,
-              correctnessPercent: repPred.correctnessPercent,
-              prediction: repPred.prediction,
-              lastLatencyMs: repPred.latencyMs,
-              lastUpdatedAtMs: Date.now(),
-              errorMessage: null,
+              bufferedFrames: segmentedRepFrames.length,
+              evaluationSeq: evalSeq,
+              evaluatedRepIndex: attemptSeq,
+              isRepResultLocked: true,
+              source: 'rep_locked',
+              evaluatedFrameStartMs: frameStartMs,
+              evaluatedFrameEndMs: frameEndMs,
+              liveFormScore: null,
+              lockedFormScore: repData.ruleFormScore,
+              displayedFormScore: repData.ruleFormScore,
+              lastAccepted: repData.isAccepted,
+              lastRejectionReason: repData.isAccepted
+                ? null
+                : (repData.rejectionReasonEn ?? 'Form check failed'),
+              lastUpdatedAtMs: timestampMs,
             }));
           }
 
-          const newMetric: RepetitionMetric = {
-            metric_id: `${sessionId}-rep-${repData.repNo}`,
+          const newMetric: RepetitionMetric = Object.freeze({
+            metric_id: `${sessionId}-attempt-${attemptSeq}-rep-${repData.repNo}`,
             session_id: sessionId,
             rep_no: repData.repNo,
             set_no: repData.setNo,
@@ -1375,15 +1923,19 @@ export function usePoseTracking({
             target_angle_deg: repData.targetAngleDeg,
             violation_flags: repData.violations.map(v => v.title_en),
             temporal_classification:
-              repPred.success && repPred.prediction
+              repPred && repPred.success && repPred.prediction
                 ? repPred.prediction
                 : 'unavailable',
             temporal_model_used: 'BiGRU',
-            rehab246_correctness_probability: repPred.correctnessProbability,
+            rehab246_correctness_probability:
+              repPred?.correctnessProbability ?? null,
             rehab246_paper_code: r246Mapping.paperAnnotation.paperExerciseCode,
+            is_accepted: repData.isAccepted,
+            attempt_seq: attemptSeq,
             timestamp_ms: timestampMs,
-          };
-          setRepetitionMetrics(prev => [...prev, newMetric]);
+            working_side: activeFrameWorkingSide,
+          });
+          appendRepetitionMetric(newMetric);
         } else if (mobiV2RepMapping && (repFramesSnapshot.length >= 6 || mobiphysioV2BufferRef.current.length >= 6)) {
           // Run repetition-level MobiPhysio v2 Correct/Incorrect + EAAQ biomechanical assessment
           const framesForInference =
@@ -1451,8 +2003,9 @@ export function usePoseTracking({
             mobiphysio_v2_eaaq_score: repPred.predictedEaaqScore,
             mobiphysio_v2_paper_code: mobiV2RepMapping.paperExerciseCode,
             timestamp_ms: timestampMs,
+            working_side: activeFrameWorkingSide,
           };
-          setRepetitionMetrics(prev => [...prev, newMetric]);
+          appendRepetitionMetric(newMetric);
         } else {
           // Run separate temporal sequence model classification (FR-02) without combining into rule score
           void temporalModelService
@@ -1475,15 +2028,45 @@ export function usePoseTracking({
                   : 'unavailable',
                 temporal_model_used: temporalRes.modelName,
                 timestamp_ms: timestampMs,
+                working_side: activeFrameWorkingSide,
               };
-              setRepetitionMetrics(prev => [...prev, newMetric]);
+              appendRepetitionMetric(newMetric);
             });
+        }
+
+        // Advance sequential bilateral workflow (LEFT -> RIGHT -> SET COMPLETE -> NEXT SET LEFT)
+        if (
+          repData.isAccepted &&
+          bilateralWorkflowRef.current.mode === 'SEQUENTIAL_BILATERAL'
+        ) {
+          const wfRes = recordAcceptedBilateralRepetition(
+            bilateralWorkflowRef.current,
+            {
+              side: bilateralWorkflowRef.current.activeSide,
+              formScore: repData.ruleFormScore,
+              timestampMs,
+            },
+          );
+          if (wfRes.accepted) {
+            bilateralWorkflowRef.current = wfRes.nextState;
+            setBilateralWorkflow(wfRes.nextState);
+            if (wfRes.announcement) {
+              void azureSpeechService.speakCue(
+                wfRes.announcement.textEn,
+                wfRes.announcement.textUr,
+                language,
+                timestampMs,
+                true,
+              );
+            }
+          }
         }
       }
     },
     [
       activeProtocol,
       coachAdapter,
+      continueBilateralTransition,
       exercise,
       isPausedByUser,
       language,
@@ -1492,12 +2075,60 @@ export function usePoseTracking({
       onnxInferenceIntervalMs,
       onnxService,
       poseSource,
+      rehab246GraceFrames,
       rehab246Service,
+      selectedWorkingSide,
       sessionId,
       setIsPausedByUser,
       targetRangeDeg,
+      effectiveConfirmed,
+      workingSideConfirmed,
+      lockedWorkingSide,
     ],
   );
+
+  // Safe target-angle boundary guard:
+  // - If the session has not started any repetition yet (REST, 0 accepted, 0 rejected),
+  //   adopt updated therapist target angles cleanly.
+  // - If a repetition or session is already in progress, NEVER silently mutate active
+  //   thresholds mid-repetition; queue the update in `pendingTargetRangeDeg` until the
+  //   patient applies it at a safe rest boundary or restarts the exercise.
+  useEffect(() => {
+    if (
+      !Number.isFinite(latestAssignedTargetRangeDeg) ||
+      latestAssignedTargetRangeDeg <= 0
+    ) {
+      return;
+    }
+    if (Math.abs(latestAssignedTargetRangeDeg - activeTargetRangeDegRef.current) <= 1e-6) {
+      setPendingTargetRangeDeg(null);
+      return;
+    }
+    const rs = ruleStateRef.current;
+    const isIdleBeforeSession =
+      rs.phase === 'REST' && rs.repCount === 0 && (rs.rejectedCount || 0) === 0;
+    if (isIdleBeforeSession) {
+      activeTargetRangeDegRef.current = latestAssignedTargetRangeDeg;
+      setActiveTargetRangeDeg(latestAssignedTargetRangeDeg);
+      setPendingTargetRangeDeg(null);
+    } else {
+      setPendingTargetRangeDeg(latestAssignedTargetRangeDeg);
+    }
+  }, [latestAssignedTargetRangeDeg]);
+
+  const applyPendingTargetAngleUpdate = useCallback((): boolean => {
+    if (pendingTargetRangeDeg === null) {
+      return false;
+    }
+    if (ruleStateRef.current.phase !== 'REST') {
+      // Never switch thresholds mid-repetition; wait until patient returns to REST.
+      return false;
+    }
+    activeTargetRangeDegRef.current = pendingTargetRangeDeg;
+    setActiveTargetRangeDeg(pendingTargetRangeDeg);
+    setPendingTargetRangeDeg(null);
+    return true;
+  }, [pendingTargetRangeDeg]);
 
   return {
     currentFrame,
@@ -1510,6 +2141,9 @@ export function usePoseTracking({
     rehab246State,
     resetOnnxQualitySequence,
     activeProtocol,
+    activeTargetRangeDeg,
+    pendingTargetRangeDeg,
+    applyPendingTargetAngleUpdate,
     sessionState,
     latestAnalysis,
     latestGuidance,
@@ -1523,6 +2157,11 @@ export function usePoseTracking({
     lockTrack,
     unlockTrack,
     isPausedByUser,
+    workingSideLock: workingSideLockRef.current,
+    lockedWorkingSide,
+    bilateralWorkflow,
+    continueBilateralTransition,
+    getLatestSessionSnapshot,
     setIsPausedByUser,
     selectPatientByTap,
     ingestCameraPoseCandidates,

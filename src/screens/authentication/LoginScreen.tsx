@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -14,7 +14,15 @@ import { apiClient } from '../../services/api/apiClient';
 import { RehabIQTheme } from '../../theme';
 
 export const LoginScreen: React.FC = () => {
-  const { login, strings, language, setLanguage, isRTL } = useAppContext();
+  const {
+    login,
+    strings,
+    language,
+    setLanguage,
+    isRTL,
+    sessionExpiredMessage,
+    clearSessionExpiredMessage,
+  } = useAppContext();
   const isUr = language === 'ur';
 
   const [email, setEmail] = useState<string>('ayesha.malik@rehabiq.pk');
@@ -22,14 +30,28 @@ export const LoginScreen: React.FC = () => {
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [showServerConfig, setShowServerConfig] = useState<boolean>(false);
   const [serverUrl, setServerUrl] = useState<string>(apiClient.getBaseUrl());
+
+  useEffect(() => {
+    let active = true;
+    void apiClient.initialize().then(() => {
+      if (active) setServerUrl(apiClient.getBaseUrl());
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSignIn = async () => {
     setErrorMsg(null);
+    clearSessionExpiredMessage();
     setLoading(true);
     try {
+      await apiClient.initialize();
       apiClient.setBaseUrl(serverUrl);
+      await apiClient.persistBaseUrl();
       await login(email, password);
     } catch (err) {
       setErrorMsg(
@@ -200,6 +222,14 @@ export const LoginScreen: React.FC = () => {
                 />
               </View>
             )}
+
+            {sessionExpiredMessage && !errorMsg ? (
+              <View testID="session-expired-banner" style={styles.sessionExpiredBox}>
+                <Text style={[styles.sessionExpiredText, isUr && styles.textRight]}>
+                  {sessionExpiredMessage}
+                </Text>
+              </View>
+            ) : null}
 
             {errorMsg ? (
               <View style={styles.errorBox}>
@@ -426,6 +456,19 @@ const styles = StyleSheet.create({
   },
   serverConfigBox: {
     marginTop: 4,
+  },
+  sessionExpiredBox: {
+    backgroundColor: '#FEF3C7',
+    borderColor: '#F59E0B',
+    borderWidth: 1,
+    borderRadius: RehabIQTheme.borderRadius.sm,
+    padding: 12,
+    marginTop: RehabIQTheme.spacing.md,
+  },
+  sessionExpiredText: {
+    color: '#92400E',
+    fontSize: 12,
+    fontWeight: '600',
   },
   errorBox: {
     backgroundColor: RehabIQTheme.colors.dangerBg,

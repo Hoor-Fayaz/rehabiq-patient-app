@@ -37,6 +37,8 @@ export function analyzeMobiPhysioExerciseFrame(params: {
   protocolOverride?: ExerciseProtocol | null;
   recentFrames?: NormalizedPoseFrame[];
   previousResult?: MovementAnalysisResult | null;
+  workingSide?: 'left' | 'right' | 'bilateral';
+  targetAngleDeg?: number;
 }): MovementAnalysisResult | null {
   const protocol =
     params.protocolOverride && params.protocolOverride.onnx_exercise_id !== null
@@ -48,8 +50,10 @@ export function analyzeMobiPhysioExerciseFrame(params: {
 
   const context = {
     protocol,
+    targetAngleDeg: params.targetAngleDeg,
     recentFrames: params.recentFrames,
     previousResult: params.previousResult,
+    workingSide: params.workingSide,
   };
 
   switch (protocol.onnx_exercise_id) {
@@ -78,6 +82,8 @@ export function analyzeRehab246ExerciseFrame(params: {
   protocolOverride?: ExerciseProtocol | null;
   recentFrames?: NormalizedPoseFrame[];
   previousResult?: MovementAnalysisResult | null;
+  workingSide?: 'left' | 'right' | 'bilateral';
+  targetAngleDeg?: number;
 }): MovementAnalysisResult | null {
   const protocol =
     params.protocolOverride && params.protocolOverride.dataset_source === 'REHAB24-6'
@@ -89,8 +95,10 @@ export function analyzeRehab246ExerciseFrame(params: {
 
   const context = {
     protocol,
+    targetAngleDeg: params.targetAngleDeg,
     recentFrames: params.recentFrames,
     previousResult: params.previousResult,
+    workingSide: params.workingSide,
   };
 
   switch (protocol.exercise_id) {
@@ -115,6 +123,8 @@ export function analyzeSupportedExerciseFrame(params: {
   protocolOverride?: ExerciseProtocol | null;
   recentFrames?: NormalizedPoseFrame[];
   previousResult?: MovementAnalysisResult | null;
+  workingSide?: 'left' | 'right' | 'bilateral';
+  targetAngleDeg?: number;
 }): MovementAnalysisResult | null {
   return (
     analyzeMobiPhysioExerciseFrame(params) ??

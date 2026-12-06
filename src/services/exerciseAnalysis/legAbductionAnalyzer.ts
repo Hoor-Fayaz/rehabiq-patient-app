@@ -14,15 +14,63 @@ import {
   MovementAnalysisResult,
 } from './types';
 
-function computeLegVerticalElevationDeg(
+export const LEG_ABDUCTION_DEFAULT_TARGET_DEG = 50;
+export const LEG_ABDUCTION_MIN_ACCEPTABLE_DEG = 42;
+export const LEG_ABDUCTION_MAX_ACCEPTABLE_DEG = 65;
+
+/**
+ * Computes outward coronal-plane abduction angle (degrees from vertical downward reference)
+ * using anatomical `{side}_hip` and distal landmark (`{side}_ankle` or `{side}_knee`),
+ * referencing the contralateral hip to enforce outward abduction direction (inward adduction
+ * across the pelvic midline clamps to 0°).
+ *
+ * Shared single source of truth used by `analyzeLegAbductionFrame`, `ruleEngine`, and
+ * the live camera angle overlay (`computeRehab246AngleOverlayGeometry`).
+ */
+export function computeOutwardLegAbductionDeg(
+  hip: { x: number; y: number },
+  distal: { x: number; y: number },
+  otherHip?: { x: number; y: number } | null,
+): number {
+  const dy = Math.max(1e-6, distal.y - hip.y);
+  let outwardDx = Math.abs(distal.x - hip.x);
+  if (otherHip && Math.abs(hip.x - otherHip.x) > 1e-4) {
+    const outwardSign = hip.x > otherHip.x ? 1 : -1;
+    const signedDx = (distal.x - hip.x) * outwardSign;
+    // Reject inward adduction (leg crossing toward midline) as 0° abduction
+    outwardDx = Math.max(0, signedDx);
+  }
+  return Math.round((Math.atan2(outwardDx, dy) * 180) / Math.PI);
+}
+
+export function computeLegVerticalElevationDeg(
   frame: NormalizedPoseFrame,
   side: 'left' | 'right',
 ): number {
   const hip = frame.joints[`${side}_hip`];
   const ankle = frame.joints[`${side}_ankle`];
-  const dx = Math.abs(ankle.x - hip.x);
-  const dy = Math.max(1e-6, ankle.y - hip.y);
-  return Math.round((Math.atan2(dx, dy) * 180) / Math.PI);
+  const otherSide = side === 'left' ? 'right' : 'left';
+  const otherHip = frame.joints[`${otherSide}_hip`];
+  return computeOutwardLegAbductionDeg(
+    hip,
+    ankle,
+    otherHip && !otherHip.isMissing ? otherHip : null,
+  );
+}
+
+export function computeLegThighAbductionDeg(
+  frame: NormalizedPoseFrame,
+  side: 'left' | 'right',
+): number {
+  const hip = frame.joints[`${side}_hip`];
+  const knee = frame.joints[`${side}_knee`];
+  const otherSide = side === 'left' ? 'right' : 'left';
+  const otherHip = frame.joints[`${otherSide}_hip`];
+  return computeOutwardLegAbductionDeg(
+    hip,
+    knee,
+    otherHip && !otherHip.isMissing ? otherHip : null,
+  );
 }
 
 /**
@@ -39,7 +87,7 @@ export function analyzeLegAbductionFrame(
   frame: NormalizedPoseFrame | null | undefined,
   context: MovementAnalysisContext,
 ): MovementAnalysisResult {
-  const { protocol, recentFrames = [], previousResult } = context;
+  const { protocol, recentFrames = [], previousResult, workingSide } = context;
   const timestampMs = frame?.timestampMs ?? Date.now();
   const requiredJoints: Joint17Name[] = [
     'left_hip',
@@ -60,8 +108,8 @@ export function analyzeLegAbductionFrame(
   const rightElevDeg = computeLegVerticalElevationDeg(frame, 'right');
 
   // Unilateral leg freedom (REHAB24-6 Ex4): automatically track whichever leg is lifting
-  const activeSide: 'left' | 'right' =
-    rightElevDeg > leftElevDeg + 4 ? 'right' : 'left';
+  const activeSide: 'left' | 'right' = workingSide === 'left' || workingSide === 'right' ? workingSide :
+    (rightElevDeg > leftElevDeg + 4 ? 'right' : 'left');
   const primaryAngleDeg =
     activeSide === 'right' ? rightElevDeg : leftElevDeg;
 
@@ -144,16 +192,22 @@ export function analyzeLegAbductionFrame(
     movementSmoothness: smoothness,
     trunkInclinationDeg: trunkLean.angleDeg,
     leftRightAsymmetryDeg: Math.abs(leftElevDeg - rightElevDeg),
-    displayAngles: [
+    displayAngles: (() => {
+      const effectiveTargetDeg =
+        typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+          ? context.targetAngleDeg
+          : protocol.approved_movement_parameters.target_range_deg ??
+            LEG_ABDUCTION_DEFAULT_TARGET_DEG;
+      return [
       {
         key: 'leg_abduction',
         labelEn: 'Abduction',
         labelUr: 'ٹانگ کا زاویہ',
         shortLabelEn: 'ABD',
         valueDeg: primaryAngleDeg,
-        targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 45,
-        targetMinDeg: 35,
-        targetMaxDeg: 65,
+        targetDeg: effectiveTargetDeg,
+        targetMinDeg: Math.min(effectiveTargetDeg, Math.round(effectiveTargetDeg * 0.84)),
+        targetMaxDeg: Math.min(75, Math.max(effectiveTargetDeg + 10, Math.round(effectiveTargetDeg * 1.3))),
         anchorJoint: `${activeSide}_hip`,
       },
       {
@@ -185,7 +239,8 @@ export function analyzeLegAbductionFrame(
         valueDeg: pelvicTiltDeg,
         targetDeg: 0,
       },
-    ],
+      ];
+    })(),
     measurements: {
       leg_abduction_angle_deg: primaryAngleDeg,
       knee_flexion_angle_deg: liftingKneeExtensionDeg,
@@ -199,6 +254,7 @@ export function analyzeLegAbductionFrame(
     },
     compensationIndicators: {
       activeSide,
+      oppositeLegElevationDeg: activeSide === 'left' ? rightElevDeg : leftElevDeg,
       liftingKneeExtensionDeg,
       trunkLeanDeg: trunkLean.angleDeg,
       trunkLeanDirection: trunkLean.direction,

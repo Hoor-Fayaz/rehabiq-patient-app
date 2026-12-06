@@ -47,7 +47,7 @@ export async function runOnDeviceParityVerification(): Promise<ParityVerificatio
   console.log('[ONNX-Device-Parity] ========================================================');
 
   try {
-    fetch('http://192.168.1.13:8000/api/v1/debug/onnx-report', {
+    fetch('http://10.25.139.37:8000/api/v1/debug/onnx-report', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -78,7 +78,7 @@ export async function runOnDeviceParityVerification(): Promise<ParityVerificatio
     };
     console.error(`[ONNX-Device-Parity] ERROR: ${failReport.summary}`);
     try {
-      await fetch('http://192.168.1.13:8000/api/v1/debug/onnx-report', {
+      await fetch('http://10.25.139.37:8000/api/v1/debug/onnx-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(failReport),
@@ -262,7 +262,7 @@ export async function runOnDeviceParityVerification(): Promise<ParityVerificatio
   };
 
   try {
-    await fetch('http://192.168.1.13:8000/api/v1/debug/onnx-report', {
+    await fetch('http://10.25.139.37:8000/api/v1/debug/onnx-report', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(report),

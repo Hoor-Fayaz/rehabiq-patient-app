@@ -75,11 +75,13 @@ export function analyzeHipFlexionFrame(
   frame: NormalizedPoseFrame | null | undefined,
   context: MovementAnalysisContext,
 ): MovementAnalysisResult {
-  const { protocol, recentFrames = [], previousResult } = context;
+  const { protocol, recentFrames = [], previousResult, workingSide } = context;
   const timestampMs = frame?.timestampMs ?? Date.now();
   const minConf = protocol.approved_movement_parameters.min_landmark_confidence ?? 0.35;
 
-  const side: 'left' | 'right' = frame ? chooseBestSide(frame, minConf) : 'left';
+  const side: 'left' | 'right' = workingSide === 'left' || workingSide === 'right'
+    ? workingSide
+    : frame ? chooseBestSide(frame, minConf) : 'left';
   const requiredJoints: Joint17Name[] = [
     `${side}_shoulder`,
     `${side}_hip`,
@@ -135,6 +137,10 @@ export function analyzeHipFlexionFrame(
   const supineTorsoTiltDeg = Math.round(
     Math.abs((Math.atan2(sh.y - hip.y, Math.abs(sh.x - hip.x) + 1e-5) * 180) / Math.PI),
   );
+  const effectiveTargetDeg =
+    typeof context.targetAngleDeg === 'number' && context.targetAngleDeg > 0
+      ? context.targetAngleDeg
+      : protocol.approved_movement_parameters.target_range_deg ?? 85;
   const displayAngles = [
     {
       key: 'hip_flexion',
@@ -142,9 +148,9 @@ export function analyzeHipFlexionFrame(
       labelUr: 'کولہا فلیکشن',
       shortLabelEn: 'HIP',
       valueDeg: hipFlexionExcursionDeg,
-      targetDeg: protocol.approved_movement_parameters.target_range_deg ?? 85,
-      targetMinDeg: 60,
-      targetMaxDeg: 105,
+      targetDeg: effectiveTargetDeg,
+      targetMinDeg: Math.min(effectiveTargetDeg, Math.round(effectiveTargetDeg * 0.75)),
+      targetMaxDeg: Math.min(140, effectiveTargetDeg + 25),
       anchorJoint: `${side}_hip` as Joint17Name,
     },
     {
